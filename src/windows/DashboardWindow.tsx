@@ -198,11 +198,11 @@ function CumChart({ points, limit }: { points: number[]; limit: number }) {
 function StepChart({ steps }: { steps: AgentInfo['steps'] }) {
   const [hover, setHover] = useState<number | null>(null);
   const W = 620;
-  const H = 176;
-  const padL = 40;
-  const padR = 10;
-  const padT = 10;
-  const padB = 22;
+  const H = 330;
+  const padL = 52;
+  const padR = 12;
+  const padT = 12;
+  const padB = 28;
   const innerW = W - padL - padR;
   const innerH = H - padT - padB;
   const n = Math.max(1, steps.length);
@@ -224,7 +224,7 @@ function StepChart({ steps }: { steps: AgentInfo['steps'] }) {
           return (
             <g key={i}>
               <line x1={padL} x2={W - padR} y1={y} y2={y} stroke="rgb(var(--ink-rgb) / 0.08)" strokeDasharray={i === 0 ? undefined : '2 3'} />
-              <text x={padL - 5} y={y + 3} textAnchor="end" fontSize="11.5" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
+              <text x={padL - 7} y={y + 4.5} textAnchor="end" fontSize="13.5" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
                 {compactTok(tv)}
               </text>
             </g>
@@ -254,7 +254,7 @@ function StepChart({ steps }: { steps: AgentInfo['steps'] }) {
                 <title>{`第 ${s.step} 步 · 助手 ${compactTok(s.assistant_tokens)} + 工具 ${compactTok(s.tool_tokens)} · 累计 ${compactTok(s.cum)}`}</title>
               </rect>
               {i % xEvery === 0 && (
-                <text x={padL + slot * i + slot / 2} y={H - 6} textAnchor="middle" fontSize="10.5" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
+                <text x={padL + slot * i + slot / 2} y={H - 7} textAnchor="middle" fontSize="12.5" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
                   {s.step}
                 </text>
               )}
@@ -281,13 +281,13 @@ function StepChart({ steps }: { steps: AgentInfo['steps'] }) {
           <div className="mono t-muted">累计 {compactTok(hd.cum)}</div>
         </div>
       )}
-      <div className="row gap-8 tiny t-muted" style={{ marginTop: 4 }}>
+      <div className="row gap-8 tiny t-muted" style={{ marginTop: 8, fontSize: '0.86rem' }}>
         <span className="row gap-4">
-          <i style={{ width: 8, height: 8, borderRadius: 2, background: 'rgb(var(--accent-rgb))', display: 'inline-block' }} />
+          <i style={{ width: 10, height: 10, borderRadius: 2, background: 'rgb(var(--accent-rgb))', display: 'inline-block' }} />
           模型输出（assistant）
         </span>
         <span className="row gap-4">
-          <i style={{ width: 8, height: 8, borderRadius: 2, background: 'var(--seg-skills)', display: 'inline-block' }} />
+          <i style={{ width: 10, height: 10, borderRadius: 2, background: 'var(--seg-skills)', display: 'inline-block' }} />
           工具结果（tool result）
         </span>
         <span className="mono" style={{ marginLeft: 'auto' }}>
