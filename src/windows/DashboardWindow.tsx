@@ -505,7 +505,7 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
             <div className="row gap-6">
               <Activity size={14} className="t-accent" />
               <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>上下文累计曲线</span>
-              <span className="chip" style={{ height: 18, fontSize: '0.86rem' }}>{session?.agent ? '主 Agent' : '会话'}</span>
+              <span className="chip" style={{ height: 20, fontSize: '0.78rem', flex: 'none' }}>{session?.agent ? '主 Agent' : '会话'}</span>
             </div>
             <div className="row gap-8 tiny t-muted">
               <span>
@@ -699,7 +699,7 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
                         <span className="truncate" style={{ fontSize: '0.78rem', fontWeight: 600 }} title={a.role_hint || a.agent_id}>
                           {a.is_main ? '主 Agent' : a.role_hint || a.agent_id}
                         </span>
-                        <span className="tiny" style={{ color: st.color, flex: 'none' }}>{st.text}</span>
+                        <span className="tiny" style={{ color: st.color, flex: 'none', whiteSpace: 'nowrap' }}>{st.text}</span>
                       </span>
                       <span className="mono tiny t-muted" style={{ flex: 'none' }}>
                         {a.turns} 轮 · {money(a.cost_cny, pricing)}
@@ -818,7 +818,7 @@ function SessionsView({ snapshot, selectedId }: { snapshot: SnapshotPayload; sel
           <div className="row gap-6">
             <ListTree size={14} className="t-accent" />
             <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>会话列表</span>
-            <span className="chip" style={{ height: 18, fontSize: '0.86rem' }}>{snapshot.sessions.length} 个</span>
+            <span className="chip" style={{ height: 20, fontSize: '0.78rem' }}>{snapshot.sessions.length} 个</span>
           </div>
           <span className="tiny t-muted">点击行切换当前查看会话 · 固定后主面板始终跟随该会话</span>
         </div>
@@ -969,10 +969,10 @@ function SessionsView({ snapshot, selectedId }: { snapshot: SnapshotPayload; sel
             <div className="row-between" style={{ marginBottom: 8 }}>
               <div className="row gap-6">
                 <Sparkles size={14} className="t-accent" />
-                <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>子智能体监控</span>
-                <span className="chip chip-jade" style={{ height: 18, fontSize: '0.86rem' }}>运行中 {groups.running.length}</span>
-                <span className="chip chip-amber" style={{ height: 18, fontSize: '0.86rem' }}>等待中 {groups.waiting.length}</span>
-                <span className="chip" style={{ height: 18, fontSize: '0.86rem' }}>已静止 {groups.idle.length}</span>
+                <span style={{ fontWeight: 700, fontSize: '1.06rem', whiteSpace: 'nowrap' }}>子智能体监控</span>
+                <span className="chip chip-jade" style={{ height: 20, fontSize: '0.78rem' }}>运行中 {groups.running.length}</span>
+                <span className="chip chip-amber" style={{ height: 20, fontSize: '0.78rem' }}>等待中 {groups.waiting.length}</span>
+                <span className="chip" style={{ height: 20, fontSize: '0.78rem' }}>已静止 {groups.idle.length}</span>
               </div>
               {loadingSubs && <LoaderCircle size={13} className="spin-slow t-accent" />}
             </div>
@@ -981,48 +981,56 @@ function SessionsView({ snapshot, selectedId }: { snapshot: SnapshotPayload; sel
                 {loadingSubs ? '正在读取子智能体…' : '该会话暂无子智能体记录（仅主 Agent 在会话目录下运行）'}
               </div>
             ) : (
-              <table className="tbl" style={{ fontSize: '0.78rem' }}>
-                <thead>
-                  <tr>
-                    <th>智能体 / 角色</th>
-                    <th>状态</th>
-                    <th style={{ textAlign: 'right' }}>轮次</th>
-                    <th style={{ textAlign: 'right' }}>工具</th>
-                    <th style={{ textAlign: 'right' }}>输出 tok</th>
-                    <th style={{ textAlign: 'right' }}>花费</th>
-                    <th>最近活跃</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(['running', 'waiting', 'idle'] as const).flatMap((g) =>
-                    groups[g].map((a) => {
-                      const st = statusTone(a.status);
-                      return (
-                        <tr key={`${a.agent_id}-${g}`}>
-                          <td>
-                            <div className="row gap-5">
-                              <span style={{ fontWeight: 600 }}>{a.is_main ? '主 Agent' : a.role_hint || a.agent_id}</span>
-                              {a.is_main && <span className="chip" style={{ height: 16, fontSize: '0.62rem' }}>主</span>}
-                              <span className="mono tiny t-muted">{a.agent_id}</span>
-                            </div>
-                          </td>
-                          <td>
-                            <span className="row gap-4" style={{ color: st.color, fontSize: '0.86rem', fontWeight: 600 }}>
-                              <i className={a.status === 'running' ? 'dot dot--running' : 'dot'} style={{ background: a.status === 'running' ? undefined : st.color }} />
-                              {st.text}
-                            </span>
-                          </td>
-                          <td className="mono" style={{ textAlign: 'right' }}>{a.turns}</td>
-                          <td className="mono" style={{ textAlign: 'right' }}>{a.tool_calls}</td>
-                          <td className="mono" style={{ textAlign: 'right' }}>{compactTok(a.out_tokens)}</td>
-                          <td className="mono" style={{ textAlign: 'right', fontWeight: 600 }}>{money(a.cost_cny, snapshot.pricing)}</td>
-                          <td className="tiny t-muted" style={{ whiteSpace: 'nowrap' }}>{relTime(a.last_active_ts)}</td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
+              <div style={{ overflowX: 'auto' }}>
+                <table className="tbl" style={{ fontSize: '0.84rem', whiteSpace: 'nowrap' }}>
+                  <thead>
+                    <tr>
+                      <th>智能体 / 角色</th>
+                      <th>状态</th>
+                      <th style={{ textAlign: 'right' }}>轮次</th>
+                      <th style={{ textAlign: 'right' }}>工具</th>
+                      <th style={{ textAlign: 'right' }}>输出 tok</th>
+                      <th style={{ textAlign: 'right' }}>花费</th>
+                      <th>最近活跃</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(['running', 'waiting', 'idle'] as const).flatMap((g) =>
+                      groups[g].map((a) => {
+                        const st = statusTone(a.status);
+                        return (
+                          <tr key={`${a.agent_id}-${g}`}>
+                            <td style={{ whiteSpace: 'nowrap' }}>
+                              <div className="row gap-5" style={{ whiteSpace: 'nowrap' }}>
+                                <span style={{ fontWeight: 600, whiteSpace: 'nowrap', flex: 'none' }}>{a.is_main ? '主 Agent' : a.role_hint || a.agent_id}</span>
+                                {a.is_main && (
+                                  <span className="chip" style={{ height: 18, fontSize: '0.7rem', padding: '0 5px', flex: 'none' }}>
+                                    主
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mono tiny t-muted truncate" style={{ maxWidth: 140, marginTop: 1 }} title={a.agent_id}>
+                                {a.agent_id}
+                              </div>
+                            </td>
+                            <td style={{ whiteSpace: 'nowrap' }}>
+                              <span className="row gap-4" style={{ color: st.color, fontSize: '0.86rem', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                                <i className={a.status === 'running' ? 'dot dot--running' : 'dot'} style={{ background: a.status === 'running' ? undefined : st.color, flex: 'none' }} />
+                                {st.text}
+                              </span>
+                            </td>
+                            <td className="mono" style={{ textAlign: 'right' }}>{a.turns}</td>
+                            <td className="mono" style={{ textAlign: 'right' }}>{a.tool_calls}</td>
+                            <td className="mono" style={{ textAlign: 'right' }}>{compactTok(a.out_tokens)}</td>
+                            <td className="mono" style={{ textAlign: 'right', fontWeight: 600 }}>{money(a.cost_cny, snapshot.pricing)}</td>
+                            <td className="tiny t-muted" style={{ whiteSpace: 'nowrap' }}>{relTime(a.last_active_ts)}</td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
             )}
             <div className="tiny t-muted" style={{ marginTop: 8 }}>
               分组规则：运行中 = 90 秒内有产出；等待中 = 等待用户/父任务（较近活跃）；已静止 = 超时无新写入。全部来自本地文件 mtime 与内容解析。
