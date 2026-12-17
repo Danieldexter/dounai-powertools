@@ -37,11 +37,15 @@ pub fn sanitize(mut s: UserSettings) -> UserSettings {
     if !matches!(s.dock_edge.as_str(), "left" | "right") {
         s.dock_edge = "right".into();
     }
-    for v in [&mut s.daily_budget, &mut s.monthly_budget, &mut s.quota_h5_budget, &mut s.quota_week_budget, &mut s.billing_multiplier] {
+    for v in [&mut s.daily_budget, &mut s.monthly_budget, &mut s.quota_h5_budget, &mut s.quota_week_budget, &mut s.plan_quota_points, &mut s.billing_multiplier] {
         if !v.is_finite() || *v < 0.0 {
             *v = 0.0;
         }
     }
+    if !s.points_per_cny.is_finite() || s.points_per_cny <= 0.0 {
+        s.points_per_cny = 100.0;
+    }
+    s.points_per_cny = s.points_per_cny.clamp(1.0, 100_000.0);
     if s.daily_budget == 0.0 && s.theme.is_empty() {
         s.daily_budget = 20.0;
     }
@@ -108,7 +112,7 @@ pub fn apply_patch(s: &mut UserSettings, patch: &Value) -> Result<Vec<String>, S
                     }
                 }
             }
-            "daily_budget" | "monthly_budget" | "quota_h5_budget" | "quota_week_budget" | "billing_multiplier" => {
+            "daily_budget" | "monthly_budget" | "quota_h5_budget" | "quota_week_budget" | "plan_quota_points" | "billing_multiplier" => {
                 if let Some(x) = f64_of(v) {
                     let x = x.max(0.0);
                     match k.as_str() {
@@ -116,9 +120,18 @@ pub fn apply_patch(s: &mut UserSettings, patch: &Value) -> Result<Vec<String>, S
                         "monthly_budget" => s.monthly_budget = x,
                         "quota_h5_budget" => s.quota_h5_budget = x,
                         "quota_week_budget" => s.quota_week_budget = x,
+                        "plan_quota_points" => s.plan_quota_points = x,
                         _ => s.billing_multiplier = x,
                     }
                     applied.push(k.clone());
+                }
+            }
+            "points_per_cny" => {
+                if let Some(x) = f64_of(v) {
+                    if x > 0.0 {
+                        s.points_per_cny = x.clamp(1.0, 100_000.0);
+                        applied.push(k.clone());
+                    }
                 }
             }
             "cache_hit_rate" => {
@@ -198,6 +211,8 @@ mod tests {
             &json!({
                 "theme": "obsidian",
                 "daily_budget": 50,
+                "plan_quota_points": 24000,
+                "points_per_cny": 100,
                 "billing_mode": "custom",
                 "billing_multiplier": 0.3,
                 "unknown_key": 1,
@@ -212,6 +227,8 @@ mod tests {
         assert!(!applied.contains(&"unknown_key".to_string()));
         assert_eq!(s.theme, "obsidian");
         assert_eq!(s.daily_budget, 50.0);
+        assert_eq!(s.plan_quota_points, 24000.0);
+        assert_eq!(s.points_per_cny, 100.0);
         assert_eq!(s.billing_mode, "custom");
         assert_eq!(s.pinned_session.as_deref(), Some("38461026501741058"));
         assert!(!s.estimate_cache_hit);
@@ -224,6 +241,10 @@ mod tests {
         // 解除固定
         apply_patch(&mut s, &json!({"pinned_session": null})).unwrap();
         assert!(s.pinned_session.is_none());
+        // 套餐额度最低 0；非法点数换算被忽略保持默认 100
+        apply_patch(&mut s, &json!({"plan_quota_points": -5, "points_per_cny": 0})).unwrap();
+        assert_eq!(s.plan_quota_points, 0.0);
+        assert_eq!(s.points_per_cny, 100.0);
     }
 
     #[test]

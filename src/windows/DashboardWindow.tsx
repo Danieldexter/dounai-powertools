@@ -38,7 +38,7 @@ import type { AgentInfo, AgentSummary, ContextAuditReport, MdExportOptions, Rang
 import type { DashView } from '../store/usePowertoolsStore';
 import { activeSessionIdOf, dashboardSessionIdOf, usePowertoolsStore } from '../store/usePowertoolsStore';
 import { getAgentDetail, getContextAudit, getSubagents, isTauri, searchHistory, setWindowMode } from '../lib/api';
-import { anomalyLabel, compactTok, flagLabel, fmtClock, fmtDateTime, fmtInt, fmtMultiplier, money, parseHighlight, pct, relTime, roleLabel, sessionLabel } from '../lib/format';
+import { anomalyLabel, compactTok, flagLabel, fmtClock, fmtDateTime, fmtInt, fmtMultiplier, fmtPoints, money, parseHighlight, pct, pointsOf, relTime, roleLabel, sessionLabel } from '../lib/format';
 import { PetAvatar, derivePetState } from '../components/PetRig';
 import { PrismBar, Ring, ToastHost } from '../components/common';
 import { ContextBreakdownCard } from '../components/ContextBreakdownCard';
@@ -337,6 +337,18 @@ function TurnAuditRow({ t, pricing }: { t: TurnRow; pricing: SnapshotPayload['pr
 
 function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: AgentInfo | null }) {
   const { cost, session, pricing, settings, trend } = snapshot;
+  const rate = settings.points_per_cny > 0 ? settings.points_per_cny : 100;
+  const todayPts = pointsOf(cost.today_cny, rate);
+  const todaySavedPts = pointsOf(cost.today_saved_cny, rate);
+  const weekPts = pointsOf(cost.week_cny, rate);
+  const monthPts = pointsOf(cost.month_cny, rate);
+  const sessionPts = pointsOf(cost.session_cny, rate);
+  const burnPts = pointsOf(snapshot.burn.cny_per_hour, rate);
+  const planQuota = settings.plan_quota_points > 0 ? settings.plan_quota_points : 0;
+  const planPct = planQuota > 0 ? (monthPts / planQuota) * 100 : null;
+  const planTone: 'accent' | 'jade' | 'amber' | 'coral' =
+    planPct === null ? 'accent' : planPct >= 100 ? 'coral' : planPct >= 80 ? 'amber' : 'jade';
+  const planRemain = Math.max(0, planQuota - monthPts);
   const ctx = session?.context ?? null;
   const limit = agent?.context_limit ?? settings.context_limit ?? 300000;
   const cum = agent?.cum_curve?.length ? agent.cum_curve : ctx ? [0, ctx.used] : [];
@@ -350,46 +362,72 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10 }}>
         <Kpi
           icon={<Wallet size={13} />}
-          label="今日花费"
-          value={money(cost.today_cny, pricing)}
+          label="今日消耗"
+          value={
+            <>
+              {fmtPoints(todayPts)} <span style={{ fontSize: '0.78rem', fontWeight: 600 }} className="t-muted">点</span>
+            </>
+          }
           sub={
             <>
-              今日 {cost.today_turns} 轮 · 入 {compactTok(cost.today_in)} / 出 {compactTok(cost.today_out)} tok
+              ≈ {money(cost.today_cny, pricing)} · 今日 {cost.today_turns} 轮 · 入 {compactTok(cost.today_in)} / 出 {compactTok(cost.today_out)} tok
             </>
           }
           extra={
             <span className="row gap-4 tiny" style={{ color: 'rgb(var(--jade-rgb))', fontWeight: 600 }}>
-              <ArrowDownRight size={11} /> 缓存省费 {money(cost.today_saved_cny, pricing)}
+              <ArrowDownRight size={11} /> 缓存省 {fmtPoints(todaySavedPts)} 点（≈ {money(cost.today_saved_cny, pricing)}）
             </span>
           }
         />
         <Kpi
-          icon={<TrendingUp size={13} />}
-          label="本周 / 本月"
-          value={money(cost.week_cny, pricing)}
-          tone="jade"
+          icon={<Gauge size={13} />}
+          label="套餐额度"
+          value={
+            planQuota > 0 && planPct !== null ? (
+              pct(planPct, 1)
+            ) : (
+              '未设置'
+            )
+          }
+          tone={planTone}
           sub={
-            <>
-              近 5h {money(cost.h5_cny, pricing)} · 本月 {money(cost.month_cny, pricing)}
-            </>
+            planQuota > 0 ? (
+              <>本月已用 {fmtPoints(monthPts)} / {fmtPoints(planQuota, 0)} 点</>
+            ) : (
+              <>本月已消耗 {fmtPoints(monthPts)} 点 · 本周 {fmtPoints(weekPts)} 点</>
+            )
           }
           extra={
-            <div className="progress progress--jade" style={{ height: 5, marginTop: 2 }}>
-              <i style={{ width: `${Math.min(100, Math.max(2, (cost.week_cny / Math.max(0.01, cost.month_cny || 1)) * 100))}%` }} />
-            </div>
+            planQuota > 0 ? (
+              <div>
+                <div className={`progress progress--${planTone === 'jade' ? 'jade' : planTone === 'amber' ? 'amber' : planTone === 'coral' ? 'coral' : ''}`} style={{ height: 5, marginTop: 2 }}>
+                  <i style={{ width: `${Math.min(100, Math.max(2, planPct ?? 0))}%` }} />
+                </div>
+                <div className="row-between tiny t-muted" style={{ marginTop: 4 }}>
+                  <span>剩余 <b className="mono" style={{ color: `rgb(var(--${planTone}-rgb))` }}>{fmtPoints(planRemain)} 点</b></span>
+                  <span>1 元 = {fmtPoints(rate, 0)} 点 · 按月</span>
+                </div>
+              </div>
+            ) : (
+              <span className="tiny t-muted">在「价目与设置 → 套餐额度」选择档位或填自定义点数</span>
+            )
           }
         />
         <Kpi
           icon={<Timer size={13} />}
-          label="当前会话"
-          value={money(cost.session_cny, pricing)}
+          label="当前会话消耗"
+          value={
+            <>
+              {fmtPoints(sessionPts)} <span style={{ fontSize: '0.78rem', fontWeight: 600 }} className="t-muted">点</span>
+            </>
+          }
           tone="amber"
           sub={
             <>
-              {session?.turns ?? 0} 轮 · {session?.tool_calls ?? 0} 工具 · 输出 {compactTok(session?.out_tokens ?? 0)} tok
+              ≈ {money(cost.session_cny, pricing)} · {session?.turns ?? 0} 轮 · {session?.tool_calls ?? 0} 工具 · 输出 {compactTok(session?.out_tokens ?? 0)} tok
             </>
           }
-          extra={<span className="tiny t-muted">燃烧速率 {money(snapshot.burn.cny_per_hour, pricing)}/h · 速度 {snapshot.speed.tok_s.toFixed(1)} tok/s</span>}
+          extra={<span className="tiny t-muted">燃烧速率 {fmtPoints(burnPts)} 点/h · 速度 {snapshot.speed.tok_s.toFixed(1)} tok/s</span>}
         />
         <Kpi
           icon={<Gauge size={13} />}
@@ -1426,7 +1464,16 @@ function AnomaliesView({ snapshot, selectedId }: { snapshot: SnapshotPayload; se
 /* ========================================================================== */
 
 function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
-  const { trend, pricing, cost } = snapshot;
+  const { trend, pricing, cost, settings } = snapshot;
+  const rate = settings.points_per_cny > 0 ? settings.points_per_cny : 100;
+  const monthPts = pointsOf(cost.month_cny, rate);
+  const planQuota = settings.plan_quota_points > 0 ? settings.plan_quota_points : 0;
+  const planPct = planQuota > 0 ? (monthPts / planQuota) * 100 : null;
+  const planRemain = Math.max(0, planQuota - monthPts);
+  const planColor = planPct === null ? 'rgb(var(--accent-rgb))' : planPct >= 100 ? 'rgb(var(--coral-rgb))' : planPct >= 80 ? 'rgb(var(--amber-rgb))' : 'rgb(var(--jade-rgb))';
+  const h5Pts = pointsOf(cost.h5_cny, rate);
+  const d7Cost = trend.windows?.d7?.cost_cny ?? cost.week_cny;
+  const d7Pts = pointsOf(d7Cost, rate);
   const dailyBars = useMemo(
     () => trend.daily.slice(-30).map((d) => ({ label: d.day.slice(5), tip: d.day, inTok: d.in_tok, outTok: d.out_tok, turns: d.turns })),
     [trend.daily]
@@ -1517,25 +1564,47 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
             </div>
           )}
           <div className="glass-inset" style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '12px 14px' }}>
-            <Ring value={snapshot.settings.daily_budget > 0 ? Math.min(1, cost.today_cny / snapshot.settings.daily_budget) : 0} size={62} strokeWidth={6} color="rgb(var(--accent-rgb))">
-              <span className="mono" style={{ fontSize: '0.78rem', fontWeight: 700 }}>{cost.budget_pct !== null ? pct(cost.budget_pct, 0) : '—'}</span>
+            <Ring
+              value={planQuota > 0 && planPct !== null ? Math.min(1, planPct / 100) : snapshot.settings.daily_budget > 0 ? Math.min(1, cost.today_cny / snapshot.settings.daily_budget) : 0}
+              size={62}
+              strokeWidth={6}
+              color={planQuota > 0 ? planColor : 'rgb(var(--accent-rgb))'}
+            >
+              <span className="mono" style={{ fontSize: '0.78rem', fontWeight: 700 }}>
+                {planQuota > 0 && planPct !== null
+                  ? pct(planPct, planPct < 10 ? 1 : 0)
+                  : cost.budget_pct !== null
+                    ? pct(cost.budget_pct, 0)
+                    : '—'}
+              </span>
             </Ring>
             <div className="grow" style={{ minWidth: 0 }}>
-              <div style={{ fontWeight: 700, fontSize: '0.95rem' }}>今日预算</div>
+              <div className="row gap-6" style={{ fontWeight: 700, fontSize: '0.95rem' }}>
+                {planQuota > 0 ? '套餐额度' : '今日预算'}
+                <span className="chip" style={{ height: 17, fontSize: '0.62rem' }}>
+                  今日消耗 {fmtPoints(pointsOf(cost.today_cny, rate))} 点
+                </span>
+              </div>
               <div className="tiny t-muted" style={{ marginTop: 3 }}>
-                {snapshot.settings.daily_budget > 0
-                  ? `¥${cost.today_cny.toFixed(2)} / ¥${snapshot.settings.daily_budget.toFixed(0)} · 剩余 ${money(cost.remaining_cny, pricing)}`
-                  : '未设日预算（可在设置中配置）'}
+                {planQuota > 0 && planPct !== null
+                  ? `本月已消耗 ${fmtPoints(monthPts)} / ${fmtPoints(planQuota, 0)} 点 · 剩余 ${fmtPoints(planRemain)} 点 · 每月 1 日重置`
+                  : snapshot.settings.daily_budget > 0
+                    ? `¥${cost.today_cny.toFixed(2)} / ¥${snapshot.settings.daily_budget.toFixed(0)} · 今日 ${fmtPoints(pointsOf(cost.today_cny, rate))} 点 · 剩余 ${money(cost.remaining_cny, pricing)}`
+                    : `未设套餐额度 · 今日 ${fmtPoints(pointsOf(cost.today_cny, rate))} 点`}
               </div>
             </div>
             <div style={{ display: 'flex', gap: 18, flex: 'none', textAlign: 'right' }}>
               <div>
                 <div className="tiny t-muted">近 5h</div>
-                <div className="mono" style={{ fontWeight: 700, fontSize: '0.88rem', marginTop: 1 }}>{money(cost.h5_cny, pricing)}</div>
+                <div className="mono" style={{ fontWeight: 700, fontSize: '0.88rem', marginTop: 1 }}>
+                  {fmtPoints(h5Pts)}<span className="tiny t-muted" style={{ fontWeight: 400 }}> 点</span>
+                </div>
               </div>
               <div>
-                <div className="tiny t-muted">本周</div>
-                <div className="mono" style={{ fontWeight: 700, fontSize: '0.88rem', marginTop: 1 }}>{money(cost.week_cny, pricing)}</div>
+                <div className="tiny t-muted">近 7 天</div>
+                <div className="mono" style={{ fontWeight: 700, fontSize: '0.88rem', marginTop: 1 }}>
+                  {fmtPoints(d7Pts)}<span className="tiny t-muted" style={{ fontWeight: 400 }}> 点</span>
+                </div>
               </div>
             </div>
           </div>
@@ -1558,7 +1627,7 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
               <th style={{ textAlign: 'right' }}>轮次</th>
               <th style={{ textAlign: 'right' }}>输入 tok</th>
               <th style={{ textAlign: 'right' }}>输出 tok</th>
-              <th style={{ textAlign: 'right' }}>花费</th>
+              <th style={{ textAlign: 'right' }}>消耗（点）</th>
               <th style={{ width: 180 }}>占比</th>
             </tr>
           </thead>
@@ -1573,7 +1642,9 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
                 <td className="mono" style={{ textAlign: 'right' }}>{s.turns}</td>
                 <td className="mono" style={{ textAlign: 'right' }}>{compactTok(s.in_tok)}</td>
                 <td className="mono" style={{ textAlign: 'right' }}>{compactTok(s.out_tok)}</td>
-                <td className="mono" style={{ textAlign: 'right', fontWeight: 700 }}>{money(s.cost_cny, pricing)}</td>
+                <td className="mono" style={{ textAlign: 'right', fontWeight: 700 }} title={`≈ ${money(s.cost_cny, pricing)}`}>
+                  {fmtPoints(pointsOf(s.cost_cny, rate))}
+                </td>
                 <td>
                   <div style={{ height: 5, borderRadius: 3, background: 'rgb(var(--ink-rgb) / 0.07)', overflow: 'hidden' }}>
                     <div style={{ width: `${Math.max(3, (s.cost_cny / maxTop) * 100)}%`, height: '100%', borderRadius: 3, background: i === 0 ? 'rgb(var(--accent-rgb))' : 'rgb(var(--accent-rgb) / 0.6)' }} />
@@ -1660,6 +1731,7 @@ export function DashboardWindow() {
   const nextTheme = themeOrder[(themeOrder.indexOf(snapshot.settings.theme as ThemeName) + 1) % themeOrder.length];
   const cur = snapshot.sessions.find((s) => s.session === selectedId);
   const src = sourceChip(snapshot);
+  const ptsRate = snapshot.settings.points_per_cny > 0 ? snapshot.settings.points_per_cny : 100;
 
   return (
     <div className="stage" style={{ width: '100vw', height: '100vh', padding: 12, boxSizing: 'border-box' }}>
@@ -1705,8 +1777,8 @@ export function DashboardWindow() {
           <div className="grow" />
 
           <div className="row gap-6" style={{ flex: 'none' }}>
-            <span className="mono tiny" style={{ color: 'rgb(var(--secondary-rgb))', fontWeight: 600 }} title="今日估算花费">
-              今日 {money(snapshot.cost.today_cny, snapshot.pricing)}
+            <span className="mono tiny" style={{ color: 'rgb(var(--secondary-rgb))', fontWeight: 600 }} title={`今日估算消耗 ≈ ${money(snapshot.cost.today_cny, snapshot.pricing)}`}>
+              今日 {fmtPoints(pointsOf(snapshot.cost.today_cny, ptsRate))} 点
             </span>
             <button type="button" className="btn" style={{ height: 28, fontSize: '0.76rem', padding: '0 8px' }} onClick={() => void refresh()} title="重新读取本机会话">
               <RefreshCw size={12} /> 刷新
@@ -1790,7 +1862,7 @@ export function DashboardWindow() {
                         <span className="row gap-4 tiny t-muted" style={{ marginTop: 1 }}>
                           <span className="mono">{s.turns} 轮</span>
                           <span>·</span>
-                          <span className="mono">{money(s.cost_cny, snapshot.pricing)}</span>
+                          <span className="mono" title={`估算 ≈ ${money(s.cost_cny, snapshot.pricing)}`}>{fmtPoints(pointsOf(s.cost_cny, ptsRate))} 点</span>
                         </span>
                       </span>
                     </button>

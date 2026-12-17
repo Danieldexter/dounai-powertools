@@ -627,7 +627,7 @@ impl CoreEngine {
         }
         let windows = {
             let mut m: BTreeMap<String, WindowInfo> = BTreeMap::new();
-            for (k, since) in [("h5", now - 5.0 * 3600.0), ("week", local_week_start(now))] {
+            for (k, since) in [("h5", now - 5.0 * 3600.0), ("d7", now - 7.0 * 86400.0), ("week", local_week_start(now))] {
                 let agg = self.store.agg_since(since);
                 let ctx_borrow = self.ctx(model.as_deref());
                 m.insert(
@@ -1256,6 +1256,7 @@ pub mod tests {
         assert!(!snap.trend.daily.is_empty());
         // windows 存在
         assert!(snap.trend.windows.contains_key("h5"));
+        assert!(snap.trend.windows.contains_key("d7"));
         assert!(snap.trend.windows.contains_key("week"));
         // 异常：tool_error 至少 1 条（来自 s1）
         assert!(snap.anomalies.iter().any(|a| a.kind == "tool_error"));

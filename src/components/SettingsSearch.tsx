@@ -127,6 +127,7 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
 
   const sections: SectionDef[] = useMemo(() => {
     const s = settings;
+    const planPreset = [0, 9000, 24000, 60000].includes(s.plan_quota_points) ? String(s.plan_quota_points) : 'custom';
     return [
       {
         title: '外观与主题',
@@ -204,6 +205,40 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
         title: '预算与额度提醒',
         icon: <Wallet size={13} />,
         rows: [
+          {
+            key: 'plan_quota_points',
+            label: '套餐额度',
+            hint: '对标豆包「额度状态」套餐总额度（点/月）：标准 9,000 · 加强 24,000 · 高级 60,000；0 = 不启用',
+            kws: '套餐 额度 plan quota 点数 消耗 标准 加强 加强套餐 高级 9000 24000 60000 额度状态',
+            ctrl: (
+              <span className="row gap-5">
+                <select
+                  className="select select--sm"
+                  style={{ height: 26, fontSize: '0.76rem', width: 112 }}
+                  value={planPreset}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v !== 'custom') update({ plan_quota_points: Number(v) });
+                  }}
+                  aria-label="套餐档位"
+                >
+                  <option value="0">未设置</option>
+                  <option value="9000">标准 9,000 点</option>
+                  <option value="24000">加强 24,000 点</option>
+                  <option value="60000">高级 60,000 点</option>
+                  <option value="custom">自定义</option>
+                </select>
+                <NumInput value={s.plan_quota_points} onCommit={(v) => update({ plan_quota_points: v })} min={0} step={100} width={74} suffix="点/月" />
+              </span>
+            ),
+          },
+          {
+            key: 'points_per_cny',
+            label: '点数换算',
+            hint: '1 元 = 100 点（本地估算口径，对应客户端「消耗」：46.74 点 ≈ ¥0.4674）',
+            kws: '点数 换算 points 消耗 点数 元 100 费率 人民币',
+            ctrl: <NumInput value={s.points_per_cny} onCommit={(v) => update({ points_per_cny: v })} min={1} step={10} width={78} suffix="点/元" />,
+          },
           {
             key: 'daily_budget',
             label: '每日预算',

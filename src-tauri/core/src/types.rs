@@ -137,6 +137,12 @@ pub struct UserSettings {
     pub monthly_budget: f64,
     pub quota_h5_budget: f64,
     pub quota_week_budget: f64,
+    /// 豆包套餐额度（点）；0 = 未设置。按自然月统计消耗进度。
+    #[serde(default = "default_plan_quota_points")]
+    pub plan_quota_points: f64,
+    /// 人民币 → 点数换算（1 元 = points_per_cny 点，默认 100，对应客户端「消耗」点数）
+    #[serde(default = "default_points_per_cny")]
+    pub points_per_cny: f64,
     pub budget_notify: bool,
     pub follow_doubao: bool,
     pub acrylic: bool,
@@ -166,6 +172,14 @@ pub struct UserSettings {
     pub display: String,
 }
 
+fn default_plan_quota_points() -> f64 {
+    9000.0
+}
+
+fn default_points_per_cny() -> f64 {
+    100.0
+}
+
 impl Default for UserSettings {
     fn default() -> Self {
         Self {
@@ -175,6 +189,9 @@ impl Default for UserSettings {
             monthly_budget: 0.0,
             quota_h5_budget: 0.0,
             quota_week_budget: 0.0,
+            // 默认按豆包个人订阅「标准套餐」月度额度 9,000 点，可在设置中切档位 / 自定义
+            plan_quota_points: default_plan_quota_points(),
+            points_per_cny: default_points_per_cny(),
             budget_notify: true,
             follow_doubao: true,
             acrylic: true,

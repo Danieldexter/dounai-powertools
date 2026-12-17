@@ -3,7 +3,7 @@ import { usePowertoolsStore } from '../store/usePowertoolsStore';
 import { isTauri, setWindowMode } from '../lib/api';
 import { modelShort } from '../components/SpineHeader';
 import { derivePetState } from '../components/PetRig';
-import { fmtMultiplier, money, pct } from '../lib/format';
+import { fmtMultiplier, fmtPoints, pct, pointsOf } from '../lib/format';
 
 /** 边缘光刃 6×86：吸附屏幕左/右边缘，颜色映射 健康(青玉)/预算预警(琥珀)/超限或死循环(珊瑚) */
 export function EdgeDockWindow() {
@@ -14,6 +14,9 @@ export function EdgeDockWindow() {
   const pet = derivePetState(snapshot);
   const budgetPct = snapshot?.cost.budget_pct ?? null;
   const ctxPct = snapshot?.session?.context.pct ?? null;
+  const ptsRate = snapshot && snapshot.settings.points_per_cny > 0 ? snapshot.settings.points_per_cny : 100;
+  const planQuota = snapshot?.settings.plan_quota_points ?? 0;
+  const planPct = snapshot && planQuota > 0 ? (pointsOf(snapshot.cost.month_cny, ptsRate) / planQuota) * 100 : null;
 
   let tone: 'jade' | 'amber' | 'coral' = 'jade';
   let label = '状态健康';
@@ -118,9 +121,9 @@ export function EdgeDockWindow() {
             </span>
           </div>
           <div className="row-between tiny">
-            <span className="t-muted">今日花费</span>
+            <span className="t-muted">今日消耗</span>
             <span className="mono" style={{ fontWeight: 700 }}>
-              {money(snapshot.cost.today_cny, snapshot.pricing)}
+              {fmtPoints(pointsOf(snapshot.cost.today_cny, ptsRate))} 点
             </span>
           </div>
           <div className="row-between tiny">
@@ -130,9 +133,9 @@ export function EdgeDockWindow() {
             </span>
           </div>
           <div className="row-between tiny">
-            <span className="t-muted">预算</span>
-            <span className="mono" style={{ fontWeight: 600, color: budgetPct !== null && budgetPct >= 80 ? `rgb(${toneRgb})` : undefined }}>
-              {budgetPct === null ? '未设' : pct(budgetPct, 0)}
+            <span className="t-muted">{planPct !== null ? '套餐额度' : '预算'}</span>
+            <span className="mono" style={{ fontWeight: 600, color: (planPct ?? budgetPct) !== null && (planPct ?? budgetPct)! >= 80 ? `rgb(${toneRgb})` : undefined }}>
+              {planPct !== null ? pct(planPct, 1) : budgetPct === null ? '未设' : pct(budgetPct, 0)}
             </span>
           </div>
           <div className="glass-inset row gap-5" style={{ padding: '4px 7px', marginTop: 2 }}>

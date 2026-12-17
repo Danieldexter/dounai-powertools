@@ -72,7 +72,7 @@ fn tool_defs() -> Value {
         },
         {
             "name": "budget_summary",
-            "description": "预算概览：日/月预算使用比例与剩余、近 5 小时与本周费用、配额对比、是否接近或超出预算。",
+            "description": "预算概览：日/月预算使用比例与剩余、套餐额度（点）与本月消耗进度、近 5 小时 / 近 7 天 / 本周消耗、配额对比、是否接近或超出预算。",
             "inputSchema": {"type": "object", "properties": {}}
         }
     ])
@@ -357,9 +357,27 @@ impl<'a> McpServer<'a> {
         } else {
             out.push_str(&format!("月预算：未设置 · 本月已用 ¥{:.4}\n", c.month_cny));
         }
+        let rate = if s.points_per_cny > 0.0 { s.points_per_cny } else { 100.0 };
+        let pts = |cny: f64| cny * rate;
+        let month_pts = pts(c.month_cny);
+        if s.plan_quota_points > 0.0 {
+            let pct = month_pts / s.plan_quota_points * 100.0;
+            out.push_str(&format!(
+                "套餐额度：{:.0} 点 · 本月已消耗 {:.2} 点（{:.1}%）· 剩余 {:.2} 点 · 状态：{}\n",
+                s.plan_quota_points,
+                month_pts,
+                pct,
+                (s.plan_quota_points - month_pts).max(0.0),
+                status(month_pts, s.plan_quota_points)
+            ));
+        } else {
+            out.push_str(&format!("套餐额度：未设置 · 本月已消耗 {:.2} 点\n", month_pts));
+        }
         let h5 = snap.trend.windows.get("h5");
+        let d7 = snap.trend.windows.get("d7");
         let week = snap.trend.windows.get("week");
         let h5_cost = h5.map(|w| w.cost_cny).unwrap_or(0.0);
+        let d7_cost = d7.map(|w| w.cost_cny).unwrap_or(0.0);
         let week_cost = week.map(|w| w.cost_cny).unwrap_or(0.0);
         out.push_str(&format!(
             "近 5 小时：¥{:.4}{} · 本周：¥{:.4}{}\n",
@@ -367,6 +385,15 @@ impl<'a> McpServer<'a> {
             if s.quota_h5_budget > 0.0 { format!(" / 配额 ¥{:.2}（{}）", s.quota_h5_budget, status(h5_cost, s.quota_h5_budget)) } else { "（未设配额）".into() },
             week_cost,
             if s.quota_week_budget > 0.0 { format!(" / 配额 ¥{:.2}（{}）", s.quota_week_budget, status(week_cost, s.quota_week_budget)) } else { "（未设配额）".into() },
+        ));
+        out.push_str(&format!(
+            "消耗点数（本地估算 · 1 元 = {:.0} 点）：今日 {:.2} 点 · 近 5 小时 {:.2} 点 · 近 7 天 {:.2} 点 · 本周 {:.2} 点 · 当前会话 {:.2} 点\n",
+            rate,
+            pts(c.today_cny),
+            pts(h5_cost),
+            pts(d7_cost),
+            pts(week_cost),
+            pts(c.session_cny)
         ));
         out.push_str(&format!(
             "今日：{} 轮 · 缓存省费 ¥{:.4} · 估算缓存命中率 {}% · 当前模型 {}（{}x）\n",

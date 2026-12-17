@@ -4,7 +4,7 @@ import { isTauri, setWindowMode } from '../lib/api';
 import { PrismBar } from '../components/common';
 import { PetAvatar, derivePetState, useBlink } from '../components/PetRig';
 import { modelShort } from '../components/SpineHeader';
-import { fmtMultiplier, money, pct } from '../lib/format';
+import { fmtMultiplier, fmtPoints, pointsOf, pct } from '../lib/format';
 
 /** 胶囊悬浮窗 340×52：迷你情绪头像 + 模型倍率 + 4 色棱镜条 + 上下文百分比 / 今日花费 */
 export function PillWindow() {
@@ -46,10 +46,10 @@ export function PillWindow() {
       </div>
       <div style={{ flex: 'none', textAlign: 'right', lineHeight: 1.12, paddingLeft: 2 }}>
         <div className="mono" style={{ fontSize: '0.78rem', fontWeight: 700 }}>
-          {snapshot ? money(snapshot.cost.today_cny, snapshot.pricing, { compact: true }) : '—'}
+          {snapshot ? fmtPoints(pointsOf(snapshot.cost.today_cny, snapshot.settings.points_per_cny)) : '—'}
         </div>
         <div className="tiny t-muted" style={{ fontSize: '0.62rem' }}>
-          今日
+          点 · 今日
         </div>
       </div>
     </div>

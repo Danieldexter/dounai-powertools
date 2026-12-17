@@ -1,6 +1,6 @@
 import { AlertTriangle, ArrowDownRight, ChevronRight, Flame, Gauge, Timer, Wrench } from 'lucide-react';
 import type { SnapshotPayload } from '../types';
-import { compactTok, fmtInt, money, pct } from '../lib/format';
+import { compactTok, fmtInt, fmtPoints, money, pct, pointsOf } from '../lib/format';
 import { Sparkline } from './common';
 import { ContextBreakdownCard } from './ContextBreakdownCard';
 import { SubagentStrip } from './SubagentStrip';
@@ -15,8 +15,16 @@ export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
   const setDashSession = usePowertoolsStore((s) => s.setDashSession);
 
   const dailyBudget = settings.daily_budget;
+  const rate = settings.points_per_cny > 0 ? settings.points_per_cny : 100;
+  const todayPts = pointsOf(cost.today_cny, rate);
+  const weekPts = pointsOf(cost.week_cny, rate);
+  const monthPts = pointsOf(cost.month_cny, rate);
+  const planQuota = settings.plan_quota_points > 0 ? settings.plan_quota_points : 0;
+  const planPct = planQuota > 0 ? (monthPts / planQuota) * 100 : null;
+  const planRemain = Math.max(0, planQuota - monthPts);
   const budgetPct = cost.budget_pct;
-  const budgetColorVar = budgetPct === null ? 'jade' : budgetPct >= 100 ? 'coral' : budgetPct >= 80 ? 'amber' : 'jade';
+  const barPct = planPct !== null ? planPct : budgetPct;
+  const budgetColorVar = barPct === null ? 'jade' : barPct >= 100 ? 'coral' : barPct >= 80 ? 'amber' : 'jade';
   const progressCls = budgetColorVar === 'coral' ? 'progress progress--coral' : budgetColorVar === 'amber' ? 'progress progress--amber' : 'progress progress--jade';
   const cacheSavingPct = cost.today_cny + cost.today_saved_cny > 0 ? cost.today_saved_cny / (cost.today_cny + cost.today_saved_cny) : null;
 
@@ -40,27 +48,40 @@ export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
         <div className="glass-card" style={{ padding: '10px 11px', display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
           <div className="row-between">
             <span className="tiny t-muted" style={{ fontWeight: 600, letterSpacing: '.02em' }}>
-              今日估算
+              今日消耗
             </span>
-            <span className="chip" style={{ height: 17, fontSize: '0.65rem' }} title={cost.priced ? '按当前模型价目估算' : '模型未定价，按基准价占位估算'}>
+            <span className="chip" style={{ height: 17, fontSize: '0.65rem' }} title={cost.priced ? '按当前模型价目估算；1 元 = 100 点' : '模型未定价，按基准价占位估算'}>
               {cost.priced ? '估算' : '未定价'}
             </span>
           </div>
           <div className="row gap-5" style={{ alignItems: 'baseline', flexWrap: 'wrap' }}>
             <span className="mono" style={{ fontSize: '1.5rem', fontWeight: 700, letterSpacing: '-0.02em', lineHeight: 1.05 }}>
-              {money(cost.today_cny, pricing)}
+              {fmtPoints(todayPts)}
             </span>
+            <span className="tiny t-muted" style={{ fontWeight: 600 }}>点</span>
             <span className="tiny t-muted">
-              {cost.today_turns} 轮
+              ≈ {money(cost.today_cny, pricing)} · {cost.today_turns} 轮
             </span>
           </div>
           <div className="mono tiny t-muted" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {compactTok(cost.today_in)} in · {compactTok(cost.today_out)} out
           </div>
 
-          {/* 预算进度 */}
+          {/* 套餐额度 / 预算进度 */}
           <div style={{ marginTop: 1 }}>
-            {dailyBudget > 0 && budgetPct !== null ? (
+            {planQuota > 0 && planPct !== null ? (
+              <>
+                <div className={progressCls} style={{ height: 6 }}>
+                  <span style={{ width: `${Math.max(2, Math.min(100, planPct))}%` }} />
+                </div>
+                <div className="row-between gap-4 tiny" style={{ marginTop: 3 }} title={`本月已消耗 ${fmtPoints(monthPts)} / ${fmtPoints(planQuota, 0)} 点 · 每月 1 日重置`}>
+                  <span className="t-muted truncate">
+                    套餐额度 <b style={{ color: `rgb(var(--${budgetColorVar}-rgb))` }}>{pct(planPct, 1)}</b>
+                  </span>
+                  <span className="t-muted mono" style={{ flex: 'none' }}>余 <b style={{ color: 'rgb(var(--secondary-rgb))' }}>{fmtPoints(planRemain)}</b> 点</span>
+                </div>
+              </>
+            ) : dailyBudget > 0 && budgetPct !== null ? (
               <>
                 <div className={progressCls} style={{ height: 6 }}>
                   <span style={{ width: `${Math.max(2, Math.min(100, budgetPct))}%` }} />
@@ -73,7 +94,7 @@ export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
                 </div>
               </>
             ) : (
-              <div className="tiny t-muted">未设日预算 · 月累计 {money(cost.month_cny, pricing)}</div>
+              <div className="tiny t-muted">未设套餐额度 · 月累计 {fmtPoints(monthPts)} 点</div>
             )}
           </div>
 
@@ -82,15 +103,15 @@ export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
             <span className="tiny row gap-3" style={{ color: 'rgb(var(--jade-rgb))', fontWeight: 600, whiteSpace: 'nowrap' }}>
               <ArrowDownRight size={11} /> 缓存省费
             </span>
-            <span className="mono tiny" style={{ fontWeight: 700, color: 'rgb(var(--jade-rgb))', whiteSpace: 'nowrap' }}>
-              {money(cost.today_saved_cny, pricing)}
+            <span className="mono tiny" style={{ fontWeight: 700, color: 'rgb(var(--jade-rgb))', whiteSpace: 'nowrap' }} title={`≈ ${money(cost.today_saved_cny, pricing)}`}>
+              {fmtPoints(pointsOf(cost.today_saved_cny, rate))} 点
               {cacheSavingPct !== null && <span className="t-muted" style={{ fontWeight: 400 }}> · {pct(cacheSavingPct * 100, 0)}</span>}
             </span>
           </div>
 
           <div className="row-between tiny t-muted" style={{ marginTop: 'auto', paddingTop: 2 }}>
-            <span>本周 {money(cost.week_cny, pricing)}</span>
-            <span>本月 {money(cost.month_cny, pricing)}</span>
+            <span>本周 {fmtPoints(weekPts)} 点</span>
+            <span>本月 {fmtPoints(monthPts)} 点</span>
           </div>
         </div>
 
@@ -111,8 +132,8 @@ export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
             <span className="row gap-2">
               <Timer size={11} /> {session?.turns ?? 0} 轮 · {session?.tool_calls ?? 0} 工具
             </span>
-            <span className="mono" style={{ fontWeight: 600, color: 'rgb(var(--secondary-rgb))' }}>
-              {money(cost.session_cny, pricing)}
+            <span className="mono" style={{ fontWeight: 600, color: 'rgb(var(--secondary-rgb))' }} title={`≈ ${money(cost.session_cny, pricing)}`}>
+              {fmtPoints(pointsOf(cost.session_cny, rate))} 点
             </span>
           </div>
 
@@ -122,8 +143,8 @@ export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
               <span className="tiny row gap-3" style={{ color: burn.cny_per_hour > 0 ? 'rgb(var(--coral-rgb))' : 'rgb(var(--muted-rgb))', fontWeight: 600 }}>
                 <Flame size={11} /> 燃烧速率
               </span>
-              <span className="mono tiny" style={{ fontWeight: 700 }}>
-                {money(burn.cny_per_hour, pricing)}<span className="t-muted" style={{ fontWeight: 400 }}>/h</span>
+              <span className="mono tiny" style={{ fontWeight: 700 }} title={`≈ ${money(burn.cny_per_hour, pricing)}/h`}>
+                {fmtPoints(pointsOf(burn.cny_per_hour, rate))}<span className="t-muted" style={{ fontWeight: 400 }}> 点/h</span>
               </span>
             </div>
             <div className="row-between gap-5">

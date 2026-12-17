@@ -71,6 +71,8 @@ export function defaultDemoSettings(): UserSettings {
     monthly_budget: 200,
     quota_h5_budget: 0,
     quota_week_budget: 0,
+    plan_quota_points: 9000,
+    points_per_cny: 100,
     budget_notify: true,
     follow_doubao: true,
     acrylic: true,
@@ -663,6 +665,7 @@ export function buildDemoSnapshot(theme: string): SnapshotPayload {
       totals: { turns: totalTurns, in_tok: totalIn, out_tok: totalOut, active_days: daily.filter((d) => d.turns > 0).length },
       windows: {
         h5: { since: DEMO_NOW - 5 * H, since_label: '今天 10:32', in_tok: 1_082_000, out_tok: 72_600, turns: 17, cost_cny: 0.0068 },
+        d7: { since: DEMO_NOW - 7 * 86400, since_label: '近 7 天', in_tok: 8_640_000, out_tok: 612_000, turns: 196, cost_cny: 0.142 },
         week: { since: DEMO_NOW - 4 * 86400, since_label: '周一 00:00', in_tok: 5_420_000, out_tok: 386_000, turns: 118, cost_cny: 0.084 },
       },
       compact_events: [

@@ -47,6 +47,20 @@ export function money(cny: number, pricing?: PricingConfig | null, opts?: { comp
   return symbol + amount.toFixed(6);
 }
 
+/** 人民币 → 豆包「消耗」点数（默认 1 元 = 100 点；客户端示例 46.74 点 ≈ ¥0.4674） */
+export function pointsOf(cny: number, rate?: number | null): number {
+  const r = rate && Number.isFinite(rate) && rate > 0 ? rate : 100;
+  const v = Number.isFinite(cny) ? cny : 0;
+  return v * r;
+}
+
+/** 点数格式化：小额保留 2 位（46.74），大额千分位（1,241 / 9,000） */
+export function fmtPoints(v: number, digits?: number): string {
+  const n = Number.isFinite(v) ? v : 0;
+  const d = digits ?? (Math.abs(n) >= 100 ? 1 : 2);
+  return n.toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: d });
+}
+
 /** 单价（元/百万 token） */
 export function pricePerM(v: number, pricing?: PricingConfig | null): string {
   let amount = v;

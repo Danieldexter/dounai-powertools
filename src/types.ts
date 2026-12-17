@@ -56,6 +56,10 @@ export interface UserSettings {
   monthly_budget: number;
   quota_h5_budget: number;
   quota_week_budget: number;
+  /** 豆包套餐额度（点）；0 = 未设置，按自然月统计消耗 */
+  plan_quota_points: number;
+  /** 人民币 → 点数换算（1 元 = points_per_cny 点，默认 100） */
+  points_per_cny: number;
   budget_notify: boolean;
   follow_doubao: boolean;
   acrylic: boolean;
