@@ -22,7 +22,7 @@ Start-Process wscript.exe -ArgumentList ('"' + "$env:USERPROFILE\DoubaoWork\skil
 
 # Doubao Powertools 说明
 
-参考 agy-powertools 思路做的 **豆包工作本地用量与上下文面板**：只读解析本机会话数据，不联网、不改客户端。
+**豆包工作本地用量与上下文面板**：只读解析本机会话数据，不联网、不改客户端。
 
 脚本位置：`%USERPROFILE%\DoubaoWork\skills\doubao-powertools\monitor.py`
 （也会同步在 `%USERPROFILE%\.agents\skills\doubao-powertools\`）

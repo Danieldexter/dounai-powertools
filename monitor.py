@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Doubao Powertools —— 豆包工作本地用量 / 上下文监控面板（参考 agy-powertools 的简化实现）
+Doubao Powertools —— 豆包工作本地用量 / 上下文监控面板
 
 原理：只读扫描豆包工作本机会话目录（.sessions/<session>/agents/<agent>/system），
 从 trajectory.jsonl 与 system 文件中估算 token 消耗、上下文占用、工具调用统计。
