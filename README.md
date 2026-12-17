@@ -110,7 +110,7 @@ MCP 配置（任选支持 STDIO 的客户端）：
 
 ## 测试
 
-- `cargo test -p dounai-core`：34 项单测 / 集成测试（Snappy 自实现解压、LevelDB、IndexedDB 会话标题按 Chromium 字节长度解码、FTS5 中英文、死循环 / 压缩检测、含 cache_input 计费、20 模型比价、Markdown/CSV/bundle 导出、MCP JSON-RPC、端到端流水线）。
+- `cargo test -p dounai-core`：37 项单测 / 集成测试（Snappy 自实现解压、LevelDB、IndexedDB 会话标题按 Chromium 字节长度解码及 Snappy value 解包、FTS5 中英文、死循环 / 压缩检测、含 cache_input 计费、20 模型比价、Markdown/CSV/bundle 导出、MCP JSON-RPC、端到端流水线）。
 - 前端：`npx tsc --noEmit && npx vite build`。
 - 浏览器演示模式可用于界面回归与截图（Playwright）。
 

@@ -458,8 +458,8 @@ impl FileScan {
                 }
             }
         }
-        // 4) 会话标题（conversation-list 记录：conversation_id + name）
-        if find_sub(val, b"conversation_id", 0).is_some() {
+        // 4) 会话标题（conversation-list 记录或会话实体记录：conversation_id/_id + name）
+        {
             for (cid, name) in iter_conversation_names(val) {
                 let name = name.trim().to_string();
                 if name.is_empty() || name.chars().count() > 120 || name.chars().any(|c| (c as u32) < 32) {
@@ -581,53 +581,108 @@ impl IdbScanner {
 // 会话标题 → conversation_id（只读扫 IndexedDB）
 // ---------------------------------------------------------------------------
 
-pub fn iter_conversation_names(val: &[u8]) -> Vec<(String, String)> {
-    // V8 序列化：key = one-byte string '"' + 0x0f + "conversation_id"，value = '"' + 0x11 + 17位数字
-    let mut out = Vec::new();
-    let needle = b"\x22\x0fconversation_id\x22\x11";
-    let mut from = 0usize;
-    while let Some(p) = find_sub(val, needle, from) {
-        let cid_start = p + needle.len();
-        if cid_start + 17 > val.len() {
-            break;
-        }
-        let cid = String::from_utf8_lossy(&val[cid_start..cid_start + 17]).to_string();
-        from = cid_start + 17;
-        if !cid.chars().all(|c| c.is_ascii_digit()) {
-            continue;
-        }
-        let tail_end = (cid_start + 17 + 240).min(val.len());
-        let tail = &val[cid_start + 17..tail_end];
-        let Some(j) = find_sub(tail, b"\x22\x04name", 0) else { continue };
-        let mut pos = cid_start + 17 + j + 6;
-        while pos < val.len() && val[pos] == 0x00 {
-            pos += 1;
-        }
-        if pos >= val.len() {
-            continue;
-        }
-        let tag = val[pos];
-        pos += 1;
-        let mut n = match read_varint(val, &mut pos) {
-            Some(v) => v as usize,
-            None => continue,
-        };
-        if tag == 0x22 {
-            if pos + n > val.len() {
+/// Chromium 会把较大的 IndexedDB value 整体做 Snappy 压缩：
+/// 结构为 varint(record_version) + `ff 11 02` + snappy stream。
+/// 仅当完整 value 命中该包装时返回解压结果（记录标题等字符串在原值里是压缩态）。
+fn unwrap_idb_value(val: &[u8]) -> Option<Vec<u8>> {
+    let mut p = 0usize;
+    read_varint(val, &mut p)?;
+    if val.get(p) == Some(&0xff) && val.get(p + 1) == Some(&0x11) && val.get(p + 2) == Some(&0x02) {
+        let (out, _used) = snappy_decompress_prefix(&val[p + 3..])?;
+        return Some(out);
+    }
+    None
+}
+
+pub fn iter_conversation_names(raw_val: &[u8]) -> Vec<(String, String)> {
+    // 两种真实记录形态：
+    //  A) conversation-list：key = '"' + 0x0f + "conversation_id"，value = '"' + 0x11 + 17位数字
+    //  B) 会话实体记录：`\_id"\x11` + 17位数字（字段顺序 _id → type → creator → name）
+    // 注意 `_id` 不能误匹配 `conversation_id` / `thread_id` 后缀，要求前一个字节不是标识符字符。
+    // 另外 value 可能是 Snappy 压缩包装（Chromium IDB 压缩），需先解包再扫描。
+    let owned = unwrap_idb_value(raw_val);
+    let val: &[u8] = owned.as_deref().unwrap_or(raw_val);
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (needle, win, need_boundary) in [
+        (&b"\x22\x0fconversation_id\x22\x11"[..], 240usize, false),
+        (&b"_id\x22\x11"[..], 320usize, true),
+    ] {
+        let mut from = 0usize;
+        while let Some(p) = find_sub(val, needle, from) {
+            if need_boundary && p > 0 {
+                let prev = val[p - 1];
+                if prev.is_ascii_alphanumeric() || prev == b'_' {
+                    from = p + 1;
+                    continue;
+                }
+            }
+            let cid_start = p + needle.len();
+            if cid_start + 17 > val.len() {
+                break;
+            }
+            let cid = String::from_utf8_lossy(&val[cid_start..cid_start + 17]).to_string();
+            from = cid_start + 17;
+            if !cid.chars().all(|c| c.is_ascii_digit()) {
                 continue;
             }
-            let name: String = val[pos..pos + n].iter().map(|&b| b as char).collect();
-            out.push((cid, name));
-        } else if tag == 0x63 {
-            // 注意：Chromium V8 序列化里 0x63 双字节字符串的长度字段是「字节数」（v1 Python 版已踩过此坑）
-            if pos + n > val.len() {
-                continue;
+            let tail_end = (cid_start + 17 + win).min(val.len());
+            let tail = &val[cid_start + 17..tail_end];
+            let mut search = 0usize;
+            let mut decoded: Option<String> = None;
+            while let Some(j) = find_sub(tail, b"name", search) {
+                search = j + 4;
+                if j > 0 {
+                    let prev = tail[j - 1];
+                    if prev.is_ascii_alphanumeric() || prev == b'_' {
+                        continue;
+                    }
+                }
+                let mut pos = cid_start + 17 + j + 4;
+                while pos < val.len() && val[pos] == 0x00 {
+                    pos += 1;
+                }
+                if pos >= val.len() {
+                    continue;
+                }
+                let tag = val[pos];
+                pos += 1;
+                let mut n = match read_varint(val, &mut pos) {
+                    Some(v) => v as usize,
+                    None => continue,
+                };
+                let name = if tag == 0x22 {
+                    if n == 0 || n > 200 || pos + n > val.len() {
+                        continue;
+                    }
+                    let name: String = val[pos..pos + n].iter().map(|&b| b as char).collect();
+                    name
+                } else if tag == 0x63 {
+                    // 注意：Chromium V8 序列化里 0x63 双字节字符串的长度字段是「字节数」
+                    if n == 0 || n > 512 || n % 2 != 0 || pos + n > val.len() {
+                        continue;
+                    }
+                    if n > 1024 {
+                        n = 1024;
+                    }
+                    let units: Vec<u16> = val[pos..pos + n].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                    match String::from_utf16(&units) {
+                        Ok(s) => s,
+                        Err(_) => continue,
+                    }
+                } else {
+                    continue;
+                };
+                let name = name.trim().to_string();
+                if name.is_empty() || name.chars().any(|c| c.is_control()) {
+                    continue;
+                }
+                decoded = Some(name);
+                break;
             }
-            if n > 1024 {
-                n = 1024;
-            }
-            let units: Vec<u16> = val[pos..pos + n].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-            if let Ok(name) = String::from_utf16(&units) {
+            let Some(name) = decoded else { continue };
+            if let Some(existing) = out.iter_mut().find(|(c, _)| c == &cid) {
+                existing.1 = name;
+            } else {
                 out.push((cid, name));
             }
         }
@@ -657,7 +712,9 @@ pub fn resolve_conversation_id(idb_dir: &Path, title: &str) -> Option<String> {
         .collect();
     files.sort_by(|a, b| b.0.cmp(&a.0));
     let check = |val: &[u8]| -> Option<String> {
-        if find_sub(val, b"conversation_id", 0).is_none() {
+        let owned = unwrap_idb_value(val);
+        let val: &[u8] = owned.as_deref().unwrap_or(val);
+        if find_sub(val, b"_id", 0).is_none() {
             return None;
         }
         for (cid, name) in iter_conversation_names(val) {
@@ -1073,6 +1130,70 @@ mod tests {
         val.extend_from_slice(b"\x22\x05image\x6f\x22\x03key");
         let names = iter_conversation_names(&val);
         assert_eq!(names, vec![("38461026501741058".to_string(), "升级dounai并测试".to_string())]);
+    }
+
+    #[test]
+    fn iter_conversation_names_reads_conversation_entity_id_records() {
+        // 真实会话实体记录：`_id"\x11` + 17 位 cid，随后 type/creator 字段，再是 name（双字节 V8 字符串）
+        let mut val: Vec<u8> = Vec::new();
+        val.extend_from_slice(b"\\_id\x22\x11");
+        val.extend_from_slice(b"38461042459968514");
+        val.extend_from_slice(b"\x22\x11x\x24\x00\x38typeI\x06\x22\x0acreator\x014F\xa1\x00");
+        val.extend_from_slice(b"\x22\x04name");
+        val.push(0x63);
+        let name = "HT4041B标定";
+        let bytes: Vec<u8> = name.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        val.push(bytes.len() as u8);
+        val.extend_from_slice(&bytes);
+        val.extend_from_slice(b"\x22\x05image");
+        assert_eq!(
+            iter_conversation_names(&val),
+            vec![("38461042459968514".to_string(), name.to_string())]
+        );
+    }
+
+    #[test]
+    fn iter_conversation_names_ignores_thread_id_suffix_matches() {
+        // 回归：`thread_id"` 以 `_id"` 结尾，不能把它后面的 17 位 thread id 当会话实体，
+        // 更不能让窗口里下一个会话的 name（如 "HT4041"）覆盖已有会话标题。
+        let mut val: Vec<u8> = Vec::new();
+        val.extend_from_slice(b"\x22\x09thread_id\x22\x11");
+        val.extend_from_slice(b"38461026501741058");
+        val.extend_from_slice(b"\x22\x04name\x22\x06HT4041\x22\x0dconversations");
+        val.extend_from_slice(b"\x22\x0fconversation_id\x22\x11");
+        val.extend_from_slice(b"38461026501741058");
+        val.extend_from_slice(b"\x22\x0acreator_id\x22\x10x\x22\x04name");
+        val.push(0x63);
+        let name = "升级dounai并测试";
+        let bytes: Vec<u8> = name.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        val.push(bytes.len() as u8);
+        val.extend_from_slice(&bytes);
+        assert_eq!(
+            iter_conversation_names(&val),
+            vec![("38461026501741058".to_string(), name.to_string())]
+        );
+    }
+
+    #[test]
+    fn iter_conversation_names_unwraps_snappy_idb_value() {
+        // 回归：Chromium 会把较大 IndexedDB value 整体 Snappy 压缩：
+        // varint(version) + ff 11 02 + snappy stream，标题等字符串需解包后再扫描。
+        let mut inner: Vec<u8> = Vec::new();
+        inner.extend_from_slice(b"\\_id\x22\x11");
+        inner.extend_from_slice(b"38461042459968514");
+        inner.extend_from_slice(b"\x22\x11x\x24\x00\x38typeI\x06\x22\x0acreator\x014F\xa1\x00\x6c\x04name");
+        inner.push(0x63);
+        let name = "HT4041EA/EC/EB与HT4041B标定逻辑问题检查 2";
+        let bytes: Vec<u8> = name.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        inner.push(bytes.len() as u8);
+        inner.extend_from_slice(&bytes);
+        inner.extend_from_slice(b"\x22\x05image");
+        let mut val = vec![0xB2, 0x19, 0xff, 0x11, 0x02];
+        val.extend_from_slice(&snap::raw::Encoder::new().compress_vec(&inner).unwrap());
+        assert_eq!(
+            iter_conversation_names(&val),
+            vec![("38461042459968514".to_string(), name.to_string())]
+        );
     }
 
     #[test]

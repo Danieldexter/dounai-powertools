@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { HeatCell, SnapshotPayload } from '../types';
-import { compactTok, fmtDateTime, fmtInt, money } from '../lib/format';
+import { compactTok, fmtDateTime, fmtInt, money, sessionLabel } from '../lib/format';
 import { ModelCompareCard } from './ModelCompareCard';
 
 export interface BarDatum {
@@ -127,8 +127,8 @@ function ymd(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-/** 12 周活动热力图：严格 1:1 正方形圆角格阵（13×13px），星期锚点 一/三/五/日 */
-export function Heatmap({ cells, cellSize = 13, gap = 3 }: { cells: HeatCell[]; cellSize?: number; gap?: number }) {
+/** 12 周活动热力图：严格 1:1 正方形圆角格阵；fluid=true 时按卡片宽度铺满（看板大卡） */
+export function Heatmap({ cells, cellSize = 13, gap = 3, fluid = false }: { cells: HeatCell[]; cellSize?: number; gap?: number; fluid?: boolean }) {
   const map = useMemo(() => new Map(cells.map((c) => [c.day, c])), [cells]);
   const { grid, thresholds } = useMemo(() => {
     const now = new Date();
@@ -159,24 +159,32 @@ export function Heatmap({ cells, cellSize = 13, gap = 3 }: { cells: HeatCell[]; 
   };
   const weekdayMarks: Record<number, string> = { 0: '一', 2: '三', 4: '五', 6: '日' };
 
+  const legendSize = fluid ? 20 : cellSize;
+
   return (
-    <div>
-      <div style={{ display: 'inline-grid', gridTemplateColumns: `14px repeat(12, ${cellSize}px)`, gridAutoRows: `${cellSize}px`, gap }}>
+    <div style={fluid ? { width: '100%' } : undefined}>
+      <div
+        style={
+          fluid
+            ? { display: 'grid', width: '100%', gridTemplateColumns: `22px repeat(12, minmax(0, 1fr))`, columnGap: gap, rowGap: gap }
+            : { display: 'inline-grid', gridTemplateColumns: `14px repeat(12, ${cellSize}px)`, gridAutoRows: `${cellSize}px`, gap }
+        }
+      >
         {/* 表头占位 */}
         <span />
         {Array.from({ length: 12 }).map((_, c) => (
           <span key={`h${c}`} />
         ))}
         {Array.from({ length: 7 }).map((_, row) => (
-          <RowCells key={row} row={row} grid={grid} cellSize={cellSize} levelOf={levelOf} weekdayMark={weekdayMarks[row]} />
+          <RowCells key={row} row={row} grid={grid} cellSize={cellSize} levelOf={levelOf} weekdayMark={weekdayMarks[row]} fluid={fluid} />
         ))}
       </div>
-      <div className="row gap-5" style={{ marginTop: 8, justifyContent: 'flex-end' }}>
-        <span className="tiny t-muted">少</span>
+      <div className="row gap-5" style={{ marginTop: fluid ? 12 : 8, justifyContent: 'flex-end' }}>
+        <span className={fluid ? 't-muted' : 'tiny t-muted'}>少</span>
         {HEAT_COLORS.map((c, i) => (
-          <span key={i} style={{ width: cellSize, height: cellSize, borderRadius: 3, background: c, border: '1px solid rgb(var(--ink-rgb) / 0.05)' }} />
+          <span key={i} style={{ width: legendSize, height: legendSize, borderRadius: fluid ? 5 : 3, background: c, border: '1px solid rgb(var(--ink-rgb) / 0.05)' }} />
         ))}
-        <span className="tiny t-muted">多</span>
+        <span className={fluid ? 't-muted' : 'tiny t-muted'}>多</span>
       </div>
     </div>
   );
@@ -189,20 +197,23 @@ function RowCells({
   cellSize,
   levelOf,
   weekdayMark,
+  fluid,
 }: {
   row: number;
   grid: { day: string; cell: HeatCell | undefined; future: boolean }[][];
   cellSize: number;
   levelOf: (tokens: number) => number;
   weekdayMark?: string;
+  fluid?: boolean;
 }) {
+  const boxStyle = fluid ? { width: '100%', aspectRatio: '1 / 1' } : { width: cellSize, height: cellSize };
   return (
     <>
-      <span style={{ fontSize: '0.62rem', color: 'rgb(var(--muted-rgb))', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1 }}>{weekdayMark ?? ''}</span>
+      <span style={{ fontSize: fluid ? '0.74rem' : '0.62rem', color: 'rgb(var(--muted-rgb))', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1 }}>{weekdayMark ?? ''}</span>
       {grid.map((col, c) => {
         const item = col[row];
         if (item.future) {
-          return <span key={c} style={{ width: cellSize, height: cellSize, borderRadius: 3, background: 'transparent' }} />;
+          return <span key={c} style={{ ...boxStyle, borderRadius: fluid ? 6 : 3, background: 'transparent' }} />;
         }
         const tokens = item.cell?.tokens ?? 0;
         const lvl = levelOf(tokens);
@@ -211,9 +222,8 @@ function RowCells({
             key={c}
             title={`${item.day} · ${compactTok(tokens)} tok · ${item.cell?.turns ?? 0} 轮`}
             style={{
-              width: cellSize,
-              height: cellSize,
-              borderRadius: 3,
+              ...boxStyle,
+              borderRadius: fluid ? 6 : 3,
               background: HEAT_COLORS[lvl],
               border: '1px solid rgb(var(--ink-rgb) / 0.05)',
               boxShadow: lvl >= 3 ? 'inset 0 1px 0 rgb(255 255 255 / 0.25)' : undefined,
@@ -307,7 +317,7 @@ export function TrendCharts({ snapshot }: { snapshot: SnapshotPayload }) {
               <div key={s.session}>
                 <div className="row-between gap-8">
                   <span className="truncate" style={{ fontSize: '0.82rem', fontWeight: 500 }} title={s.title ?? s.session}>
-                    {s.title || s.session.slice(0, 18)}
+                    {sessionLabel(s)}
                   </span>
                   <span className="mono tiny" style={{ flex: 'none', fontWeight: 600 }}>
                     {money(s.cost_cny, pricing)}

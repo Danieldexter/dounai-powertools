@@ -130,6 +130,13 @@ html {
 html[data-density="compact"] {
   font-size: 12px;
 }
+/* 宽屏看板（1280×800）在桌面大屏上整体放大：正文基准 16px */
+html[data-view="dashboard"] {
+  font-size: 16px;
+}
+html[data-view="dashboard"][data-density="compact"] {
+  font-size: 14px;
+}
 
 * {
   box-sizing: border-box;

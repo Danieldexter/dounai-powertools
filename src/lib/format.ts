@@ -13,6 +13,12 @@ export function fmtInt(n: number): string {
   return Math.round(n || 0).toLocaleString('en-US');
 }
 
+/** 会话显示名：优先 IndexedDB 解析出的真实标题；旧会话缺失标题时给可读占位，不伪造标题 */
+export function sessionLabel(s: { title?: string | null; session: string }): string {
+  const t = s.title?.trim();
+  return t ? t : `旧会话 ${s.session.slice(-4)}`;
+}
+
 export function fmtMultiplier(m: number | null | undefined): string {
   if (m === null || m === undefined) return '—';
   if (m === 0) return '免费';

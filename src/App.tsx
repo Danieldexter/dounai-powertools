@@ -33,6 +33,11 @@ export default function App() {
     window.scrollTo(0, 0);
   }, [route]);
 
+  // 让样式可按窗口形态调整基准字号（宽屏看板使用更大的 16px 基准）
+  useEffect(() => {
+    document.documentElement.dataset.view = route;
+  }, [route]);
+
   // 在 Tauri 下 ready 之后隐藏启动占位（页面本身透明）
   useEffect(() => {
     if (ready) document.documentElement.dataset.ready = 'true';

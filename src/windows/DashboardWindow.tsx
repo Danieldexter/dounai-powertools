@@ -38,7 +38,7 @@ import type { AgentInfo, AgentSummary, ContextAuditReport, MdExportOptions, Rang
 import type { DashView } from '../store/usePowertoolsStore';
 import { activeSessionIdOf, dashboardSessionIdOf, usePowertoolsStore } from '../store/usePowertoolsStore';
 import { getAgentDetail, getContextAudit, getSubagents, isTauri, searchHistory, setWindowMode } from '../lib/api';
-import { anomalyLabel, compactTok, flagLabel, fmtClock, fmtDateTime, fmtInt, fmtMultiplier, money, parseHighlight, pct, relTime, roleLabel } from '../lib/format';
+import { anomalyLabel, compactTok, flagLabel, fmtClock, fmtDateTime, fmtInt, fmtMultiplier, money, parseHighlight, pct, relTime, roleLabel, sessionLabel } from '../lib/format';
 import { PetAvatar, derivePetState } from '../components/PetRig';
 import { PrismBar, Ring, ToastHost } from '../components/common';
 import { ContextBreakdownCard } from '../components/ContextBreakdownCard';
@@ -660,7 +660,7 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
               <tbody>
                 {trend.top_sessions.slice(0, 6).map((s) => (
                   <tr key={s.session}>
-                    <td className="truncate" style={{ maxWidth: 180 }} title={s.title || s.session}>{s.title || s.session.slice(0, 16)}</td>
+                    <td className="truncate" style={{ maxWidth: 180 }} title={s.title || s.session}>{sessionLabel(s)}</td>
                     <td className="mono" style={{ textAlign: 'right' }}>{s.turns}</td>
                     <td className="mono" style={{ textAlign: 'right' }}>{compactTok(s.in_tok)}</td>
                     <td className="mono" style={{ textAlign: 'right' }}>{compactTok(s.out_tok)}</td>
@@ -824,7 +824,7 @@ function SessionsView({ snapshot, selectedId }: { snapshot: SnapshotPayload; sel
               <div className="row gap-6" style={{ minWidth: 0 }}>
                 <Bot size={14} className="t-accent" />
                 <span className="truncate" style={{ fontWeight: 700, fontSize: '0.98rem' }} title={sel.title || sel.session}>
-                  {sel.title || sel.session}
+                  {sessionLabel(sel)}
                 </span>
               </div>
               <span className="chip chip-accent" style={{ height: 18, flex: 'none' }}>当前选中</span>
@@ -1432,6 +1432,8 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
     [trend.daily]
   );
   const maxTop = Math.max(...trend.top_sessions.map((s) => s.cost_cny), 1e-9);
+  const ctx = snapshot.session?.context;
+  const ctxPct = ctx?.pct ?? null;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -1466,47 +1468,75 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
             </div>
             <span className="tiny t-muted">每日 Token 消耗（1:1 格阵）</span>
           </div>
-          <Heatmap cells={trend.heatmap} cellSize={15} gap={4} />
+          <Heatmap cells={trend.heatmap} fluid gap={5} />
         </div>
 
-        <div className="glass-card" style={{ padding: '13px 14px', minWidth: 0 }}>
-          <div className="row-between" style={{ marginBottom: 8 }}>
+        <div className="glass-card" style={{ padding: '13px 14px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="row-between" style={{ marginBottom: 0 }}>
             <div className="row gap-6">
-              <Wrench size={14} className="t-accent" />
+              <Wrench size={15} className="t-accent" />
               <span style={{ fontWeight: 700, fontSize: '0.98rem' }}>上下文压缩事件</span>
             </div>
             <span className="tiny t-muted">{trend.compact_events.length} 次</span>
           </div>
           {trend.compact_events.length === 0 ? (
-            <div className="tiny t-muted" style={{ padding: '16px 0', textAlign: 'center' }}>暂无压缩事件，上下文未回落过</div>
+            <div className="glass-inset" style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '16px 16px', flex: 1, minHeight: 108 }}>
+              <div
+                style={{
+                  width: 48,
+                  height: 48,
+                  borderRadius: 14,
+                  display: 'grid',
+                  placeItems: 'center',
+                  background: 'rgb(var(--jade-rgb) / 0.14)',
+                  color: 'rgb(var(--jade-rgb))',
+                  flex: 'none',
+                }}
+              >
+                <CircleCheck size={26} />
+              </div>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 700, fontSize: '1rem' }}>暂无压缩事件</div>
+                <div className="tiny t-muted" style={{ marginTop: 4, lineHeight: 1.55 }}>
+                  上下文未出现回落 · 当前占用 {ctxPct !== null ? pct(ctxPct, 0) : '—'}
+                  {ctx && ctx.total > 0 ? `（${compactTok(ctx.used)} / ${compactTok(ctx.total)} tok）` : ''}
+                </div>
+              </div>
+            </div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 7, flex: 1 }}>
               {trend.compact_events.map((e) => (
-                <div key={`${e.id}-${e.ts}`} className="glass-inset row-between gap-8" style={{ padding: '7px 9px' }}>
+                <div key={`${e.id}-${e.ts}`} className="glass-inset row-between gap-8" style={{ padding: '9px 11px' }}>
                   <span className="mono tiny t-muted">{fmtDateTime(e.ts)}</span>
-                  <span className="mono tiny">
+                  <span className="mono" style={{ fontSize: '0.86rem' }}>
                     {compactTok(e.from_tokens)} <span className="t-muted">→</span> <b>{compactTok(e.to_tokens)}</b>
-                    <span className="t-coral" style={{ marginLeft: 6 }}>丢弃 {compactTok(e.drop_tokens)}</span>
+                    <span className="t-coral" style={{ marginLeft: 8 }}>丢弃 {compactTok(e.drop_tokens)}</span>
                   </span>
                 </div>
               ))}
             </div>
           )}
-          <div className="row gap-8" style={{ marginTop: 12 }}>
-            <Ring value={snapshot.settings.daily_budget > 0 ? Math.min(1, cost.today_cny / snapshot.settings.daily_budget) : 0} size={46} strokeWidth={5} color="rgb(var(--accent-rgb))">
-              <span className="mono" style={{ fontSize: '0.6rem' }}>{cost.budget_pct !== null ? pct(cost.budget_pct, 0) : '—'}</span>
+          <div className="glass-inset" style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '12px 14px' }}>
+            <Ring value={snapshot.settings.daily_budget > 0 ? Math.min(1, cost.today_cny / snapshot.settings.daily_budget) : 0} size={62} strokeWidth={6} color="rgb(var(--accent-rgb))">
+              <span className="mono" style={{ fontSize: '0.78rem', fontWeight: 700 }}>{cost.budget_pct !== null ? pct(cost.budget_pct, 0) : '—'}</span>
             </Ring>
-            <div className="grow">
-              <div style={{ fontWeight: 600, fontSize: '0.84rem' }}>今日预算</div>
-              <div className="tiny t-muted" style={{ marginTop: 2 }}>
+            <div className="grow" style={{ minWidth: 0 }}>
+              <div style={{ fontWeight: 700, fontSize: '0.95rem' }}>今日预算</div>
+              <div className="tiny t-muted" style={{ marginTop: 3 }}>
                 {snapshot.settings.daily_budget > 0
                   ? `¥${cost.today_cny.toFixed(2)} / ¥${snapshot.settings.daily_budget.toFixed(0)} · 剩余 ${money(cost.remaining_cny, pricing)}`
                   : '未设日预算（可在设置中配置）'}
               </div>
             </div>
-            <div className="text-right tiny t-muted" style={{ textAlign: 'right' }}>
-              <div>近 5h {money(cost.h5_cny, pricing)}</div>
-              <div>本周 {money(cost.week_cny, pricing)}</div>
+            <div style={{ display: 'flex', gap: 18, flex: 'none', textAlign: 'right' }}>
+              <div>
+                <div className="tiny t-muted">近 5h</div>
+                <div className="mono" style={{ fontWeight: 700, fontSize: '0.88rem', marginTop: 1 }}>{money(cost.h5_cny, pricing)}</div>
+              </div>
+              <div>
+                <div className="tiny t-muted">本周</div>
+                <div className="mono" style={{ fontWeight: 700, fontSize: '0.88rem', marginTop: 1 }}>{money(cost.week_cny, pricing)}</div>
+              </div>
             </div>
           </div>
         </div>
@@ -1537,7 +1567,7 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
               <tr key={s.session}>
                 <td className="mono t-muted">{i + 1}</td>
                 <td>
-                  <div className="truncate" style={{ fontWeight: 600, maxWidth: 320 }}>{s.title || s.session}</div>
+                  <div className="truncate" style={{ fontWeight: 600, maxWidth: 320 }}>{sessionLabel(s)}</div>
                   <div className="mono tiny t-muted">{s.session}</div>
                 </td>
                 <td className="mono" style={{ textAlign: 'right' }}>{s.turns}</td>
@@ -1662,11 +1692,11 @@ export function DashboardWindow() {
             >
               {snapshot.sessions.map((s) => (
                 <option key={s.session} value={s.session}>
-                  {(s.title || s.session).slice(0, 34)} · {s.turns} 轮
+                  {(sessionLabel(s)).slice(0, 34)} · {s.turns} 轮
                 </option>
               ))}
               {selectedId && !snapshot.sessions.some((x) => x.session === selectedId) && snapshot.session && (
-                <option value={selectedId}>{(snapshot.session.title || selectedId).slice(0, 34)}</option>
+                <option value={selectedId}>{(snapshot.session.title || sessionLabel(snapshot.session)).slice(0, 34)}</option>
               )}
             </select>
             <span className={`chip ${src.cls}`} style={{ height: 18, fontSize: '0.66rem', flex: 'none' }}>{src.text}</span>
@@ -1753,7 +1783,7 @@ export function DashboardWindow() {
                       <span className="grow" style={{ minWidth: 0, textAlign: 'left' }}>
                         <span className="row gap-4" style={{ minWidth: 0 }}>
                           <span className="truncate" style={{ fontSize: '0.78rem', fontWeight: active ? 700 : 500 }}>
-                            {s.title || s.session}
+                            {sessionLabel(s)}
                           </span>
                           {pinned && <Pin size={9} className="t-accent" style={{ flex: 'none' }} />}
                         </span>
