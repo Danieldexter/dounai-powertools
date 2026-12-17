@@ -19,11 +19,56 @@ pub fn apply_theme(app: &AppHandle, theme: &str, acrylic: bool) {
     for label in ["panel", "dashboard", "pill", "dock"] {
         if let Some(w) = app.get_webview_window(label) {
             apply_window(&w, tint, acrylic, dark);
+            #[cfg(target_os = "windows")]
+            clip_webview(&w, label);
         }
     }
     if let Some(w) = app.get_webview_window("pet") {
         clear_window(&w);
     }
+}
+
+/// 圆角玻璃窗的 CSS 半径（逻辑像素）；0 表示不裁剪窗口区域
+pub fn corner_radius(label: &str) -> Option<f64> {
+    match label {
+        "panel" => Some(22.0),
+        "dashboard" => Some(20.0),
+        "pill" => Some(16.0),
+        _ => None,
+    }
+}
+
+/// Windows 下 Acrylic/Mica 材质会铺满整个矩形窗口，CSS border-radius 无法裁掉四角。
+/// 用 SetWindowRgn 把真实窗口区域裁成与玻璃壳一致的圆角，四角真正透明，不再露出方形材质阴影。
+#[cfg(target_os = "windows")]
+pub fn clip_window_region(hwnd_ptr: *mut core::ffi::c_void, width: u32, height: u32, radius_logical: f64, scale: f64) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn, HGDIOBJ};
+    if width == 0 || height == 0 || radius_logical <= 0.0 {
+        return;
+    }
+    let r = ((radius_logical * scale).round() as i32).max(1);
+    let w = width as i32;
+    let h = height as i32;
+    unsafe {
+        let hrgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, r * 2, r * 2);
+        if hrgn.is_invalid() {
+            return;
+        }
+        let hwnd = HWND(hwnd_ptr);
+        let ok = SetWindowRgn(hwnd, hrgn, true);
+        if ok == 0 {
+            // 失败时窗口不接管 region，需要手动释放
+            let _ = DeleteObject(HGDIOBJ(hrgn.0));
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn clip_webview(window: &tauri::WebviewWindow, label: &str) {
+    let Some(radius) = corner_radius(label) else { return };
+    let (Ok(hwnd), Ok(size), Ok(scale)) = (window.hwnd(), window.outer_size(), window.scale_factor()) else { return };
+    clip_window_region(hwnd.0, size.width, size.height, radius, scale);
 }
 
 #[cfg(target_os = "windows")]

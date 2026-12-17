@@ -111,6 +111,15 @@ pub fn run() -> Result<(), String> {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // 调整窗口大小时同步更新圆角区域，避免圆角裁剪停留在旧尺寸
+            #[cfg(target_os = "windows")]
+            if let tauri::WindowEvent::Resized(_) = event {
+                if let Some(radius) = desktop::vibrancy::corner_radius(window.label()) {
+                    if let (Ok(h), Ok(sz), Ok(sf)) = (window.hwnd(), window.outer_size(), window.scale_factor()) {
+                        desktop::vibrancy::clip_window_region(h.0, sz.width, sz.height, radius, sf);
+                    }
+                }
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 // 关闭窗口仅隐藏（托盘常驻）；退出请用托盘菜单
                 api.prevent_close();

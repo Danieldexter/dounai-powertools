@@ -11,6 +11,8 @@ fn show_and_focus(app: &AppHandle, label: &str) {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
+        #[cfg(target_os = "windows")]
+        crate::desktop::vibrancy::clip_webview(&w, label);
     }
 }
 
@@ -110,6 +112,8 @@ pub fn set_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
             let _ = w.show();
             let _ = w.unminimize();
             let _ = w.set_focus();
+            #[cfg(target_os = "windows")]
+            crate::desktop::vibrancy::clip_webview(&w, "dashboard");
         }
         "pet" | "pill" | "dock" | "panel" => {
             let dock_left = app
@@ -133,6 +137,8 @@ pub fn set_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
                 if mode == "panel" {
                     let _ = w.set_focus();
                 }
+                #[cfg(target_os = "windows")]
+                crate::desktop::vibrancy::clip_webview(&w, mode);
             } else {
                 return Err(format!("{mode} 窗口不存在"));
             }
