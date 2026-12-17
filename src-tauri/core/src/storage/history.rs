@@ -258,6 +258,11 @@ impl HistoryStore {
                 in_tokens: r.get(7)?,
                 out_tokens: r.get(8)?,
                 cost_cny: 0.0,
+                context_tokens: 0,
+                context_limit: 0,
+                context_pct: None,
+                model: None,
+                cache_hit_pct: None,
                 is_main: false,
                 active: false,
             })

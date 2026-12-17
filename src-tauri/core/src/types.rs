@@ -432,6 +432,16 @@ pub struct AgentSummary {
     #[serde(default)]
     pub cost_cny: f64,
     #[serde(default)]
+    pub context_tokens: i64,
+    #[serde(default)]
+    pub context_limit: i64,
+    #[serde(default)]
+    pub context_pct: Option<f64>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub cache_hit_pct: Option<f64>,
+    #[serde(default)]
     pub is_main: bool,
     #[serde(default)]
     pub active: bool,

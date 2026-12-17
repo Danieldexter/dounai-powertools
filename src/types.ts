@@ -170,6 +170,11 @@ export interface AgentSummary {
   in_tokens: number;
   out_tokens: number;
   cost_cny: number;
+  context_tokens?: number;
+  context_limit?: number;
+  context_pct?: number | null;
+  model?: string | null;
+  cache_hit_pct?: number | null;
   is_main: boolean;
   active: boolean;
 }

@@ -754,11 +754,14 @@ impl CoreEngine {
 
         // ---- 活跃 Agent / 子智能体 ----
         let mut active_agents: Vec<AgentSummary> = Vec::new();
+        let ctx_agents = self.ctx(model.as_deref());
         for a in &self.agents {
             let is_target_session = target_sid.as_deref() == Some(a.session.as_str());
             let recently_active = now - a.last_active_ts <= 120.0;
             if is_target_session || recently_active {
                 let status = status_of(a.last_active_ts, now).to_string();
+                let arow = agg_map.get(&(a.session.clone(), a.agent.clone()));
+                let a_cache = arow.map(|row| agg_cache_hit_pct(&ctx_agents, row)).unwrap_or(None);
                 active_agents.push(AgentSummary {
                     session_id: a.session.clone(),
                     agent_id: a.agent.clone(),
@@ -770,6 +773,11 @@ impl CoreEngine {
                     in_tokens: a.billed_input_tokens,
                     out_tokens: a.model_out_tokens,
                     cost_cny: self.agent_cost(&agg_map, &a.session, &a.agent, model.as_deref()),
+                    context_tokens: a.context_tokens,
+                    context_limit: a.context_limit,
+                    context_pct: a.context_pct,
+                    model: a.model.clone().or_else(|| model.clone()),
+                    cache_hit_pct: a_cache,
                     is_main: Some(a.agent.as_str()) == target_agent_id.as_deref() && is_target_session,
                     active: is_target_session,
                 });

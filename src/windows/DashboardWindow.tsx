@@ -43,6 +43,7 @@ import { anomalyLabel, compactTok, flagLabel, fmtClock, fmtDateTime, fmtInt, fmt
 import { PetAvatar, derivePetState } from '../components/PetRig';
 import { PrismBar, Ring, Sparkline, ToastHost } from '../components/common';
 import { ContextBreakdownCard } from '../components/ContextBreakdownCard';
+import { SessionStatsCard } from '../components/SessionStatsCard';
 import { BarChart, Heatmap } from '../components/TrendCharts';
 import { ModelCompareCard } from '../components/ModelCompareCard';
 import { SettingsSearch } from '../components/SettingsSearch';
@@ -508,6 +509,9 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
           extra={ctx ? <PrismBar segments={ctx.segments} total={ctx.total} height={6} /> : undefined}
         />
       </div>
+
+      {/* 会话统计：轮次/步数、Token、费用、速度采样与子智能体汇总 */}
+      <SessionStatsCard snapshot={snapshot} agent={agent} />
 
       {/* 上下文累计曲线 + 4 段拆解 */}
       <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: 12 }}>
