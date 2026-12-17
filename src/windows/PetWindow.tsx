@@ -5,35 +5,12 @@ import { PhysicalPosition } from '@tauri-apps/api/dpi';
 import { usePowertoolsStore } from '../store/usePowertoolsStore';
 import { isTauri, setWindowMode } from '../lib/api';
 import { PetRig, derivePetState, useBlink } from '../components/PetRig';
-import { pct } from '../lib/format';
 
-/** 桌宠悬浮窗 150×200：纯透明无 Acrylic，情绪随会话状态变化，发现死循环时发抖告警 */
+/** 桌宠悬浮窗 150×200：纯透明无 Acrylic，情绪随会话状态变化，发现死循环时发抖告警；不显示文字状态栏 */
 export function PetWindow() {
   const snapshot = usePowertoolsStore((s) => s.snapshot);
   const pet = derivePetState(snapshot);
   const blink = useBlink(pet.mood !== 'sleep');
-
-  const ctxPct = snapshot?.session?.context.pct ?? null;
-  const runningSubs = snapshot ? snapshot.active_agents.filter((a) => a.status === 'running' && !a.is_main).length : 0;
-  const waitingSubs = snapshot ? snapshot.active_agents.filter((a) => a.status === 'waiting').length : 0;
-
-  let bubble: { text: string; tone: 'coral' | 'amber' | 'jade' | 'muted' } | null = null;
-  if (pet.alert) {
-    bubble = { text: pet.alert, tone: pet.shaking ? 'coral' : 'amber' };
-  } else if (ctxPct !== null && ctxPct >= 75) {
-    bubble = { text: `上下文 ${pct(ctxPct, 0)} · 建议体检`, tone: 'amber' };
-  } else if (runningSubs > 0) {
-    bubble = { text: `子智能体运行中 ×${runningSubs}`, tone: 'jade' };
-  } else if (waitingSubs > 0) {
-    bubble = { text: `子智能体等待 ×${waitingSubs}`, tone: 'muted' };
-  }
-
-  const toneColor: Record<string, string> = {
-    coral: 'rgb(var(--coral-rgb))',
-    amber: 'rgb(var(--amber-rgb))',
-    jade: 'rgb(var(--jade-rgb))',
-    muted: 'rgb(var(--muted-rgb))',
-  };
 
   interface PetDragState {
     win: ReturnType<typeof getCurrentWindow>;
@@ -278,38 +255,7 @@ export function PetWindow() {
         />
       )}
 
-      {/* 状态气泡 */}
-      {bubble && (
-        <div
-          style={{
-            position: 'absolute',
-            top: pet.shaking ? 26 : 6,
-            left: '50%',
-            transform: 'translateX(-50%)',
-            maxWidth: 140,
-            padding: '3px 8px',
-            borderRadius: 11,
-            background: 'rgb(var(--card-rgb) / 0.9)',
-            border: `1px solid ${toneColor[bubble.tone]}`,
-            boxShadow: 'inset 0 1px 0 rgb(255 255 255 / var(--card-sheen)), 0 4px 14px -6px rgb(var(--shadow-rgb) / 0.35)',
-            color: toneColor[bubble.tone],
-            fontSize: '0.68rem',
-            fontWeight: 700,
-            lineHeight: 1.3,
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            pointerEvents: 'none',
-            zIndex: 4,
-          }}
-          title={bubble.text}
-        >
-          {pet.shaking && '⚠ '}
-          {bubble.text}
-        </div>
-      )}
-
-      {/* 桌宠本体 */}
+      {/* 桌宠本体（状态文字只保留在主界面，桌宠仅显示图标与情绪/告警脉冲点） */}
       <div
         className={pet.shaking ? 'pet-shake' : undefined}
         style={{
