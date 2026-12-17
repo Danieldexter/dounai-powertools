@@ -4,16 +4,26 @@
 
 > 只读本机会话文件，**不抓包、不注入内存、不接管账号、不魔改豆包客户端 DOM**；所有数字均为本地估算，非官方账单。
 
+## 界面预览
+
+| 宽屏分析台 · 总览 | 趋势与比价 |
+| --- | --- |
+| ![宽屏分析台 · 总览](docs/screenshots/dashboard-overview.png) | ![趋势与比价](docs/screenshots/dashboard-trends.png) |
+| **会话与子智能体** | **主悬浮面板 420×640** |
+| ![会话与子智能体](docs/screenshots/dashboard-sessions.png) | <img src="docs/screenshots/panel.png" width="380" alt="主悬浮面板" /> |
+
+> 截图使用内置演示数据（`?demo=1`），不代表真实账号用量。
+
 ## 功能总览
 
 | 能力 | 说明 |
 | --- | --- |
-| 悬浮面板 420×640 | 顶部脊梁融合 30×30 dounai 情绪圆章 + 模型名 + `0.01x` 倍率胶囊 + 会话标题；4 色光学棱镜条（10px）+ 缓存命中青玉指示；双栏 Bento 主卡（今日消耗点数+套餐额度进度+省费 / 当前会话+轮次+燃烧速率+TPS 火花线）；官方 4 段拆解 + 工具调用 Top；上下文 ≥75% 点亮「体检」 |
+| 悬浮面板 420×640 | 顶部脊梁融合 30×30 dounai 情绪圆章 + 模型名 + `0.01x` 倍率胶囊 + 会话标题；4 色光学棱镜条（10px）+ 缓存命中青玉指示；双栏 Bento 主卡（今日消耗点数+套餐额度进度+省费 / 当前会话+轮次+燃烧速率+TPS 火花线）；上下文窗口分段明细 + 最近一轮缓存复用/新增 + 子智能体上下文；上下文 ≥75% 点亮「体检」 |
 | 轮次明细 Turns | 每条左侧 3px 语义色条、`工具 ×1` 徽章；抽屉展示新增输入 / 缓存命中 / 模型输出三格与透明计费算式 + 缓存省费（`Set<seq>` 多抽屉保持展开）；搜索「当前/全局」切换；一键导出 `.md`；筛选芯片：异常与报错 / 死循环嫌疑 / 压缩 |
-| 趋势与比价 | 无裁切 SVG 坐标系 24h / 14 天柱状图 + 跟随式磨砂浮标；12 周 1:1 正方形热力图（13×13 圆角格阵、星期锚点、色阶图例）；会话消耗 Top、压缩事件、20 模型换模型比价（紧凑 / 可展开全部） |
-| 宽屏分析台 1280×800 | 左侧栏 6 视图 + 会话列表 + 顶栏会话选择器；总览含 5 卡 KPI（今日消耗点数 / 套餐额度月进度 / 当前会话消耗 / 输出速度 TPS / 上下文）、上下文累计曲线（300K 上限虚线）、每步模型输出/工具结果堆叠图、4 段拆解、上下文占用 Top、轮次审计表、系统/技能文件与工具落盘文件表、子智能体表；另有会话与子智能体、全文搜索与归档、异常与上下文体检、趋势与比价（含套餐额度与 5h / 7 天点数）、价目与设置 |
-| 多窗口形态 | `panel` 420×640 · `dashboard` 1280×800 · `pill` 340×52 · `pet` 150×200（纯透明无 Acrylic）· `dock` 6×86 边缘光刃（吸附左/右，健康青玉 / 预算预警琥珀 / 超限或死循环珊瑚） |
-| 桌宠状态机 | 情绪随会话推导（idle / think / focus / happy / warn / alert / sleep），死循环嫌疑时发抖 + 脉冲告警；待机呼吸/摆臂动画，按住全身可拖动，单击打开面板；开启「桌宠自动漫步」时会在屏幕右下安全区缓慢走动 |
+| 趋势与比价 | 无裁切 SVG 坐标系 24h / 14 天柱状图 + 跟随式磨砂浮标；12 周热力图（铺满卡片宽度、星期锚点、色阶图例）；会话消耗 Top、压缩事件、套餐额度（5h / 7 天点数）、20 模型换模型比价（紧凑 / 可展开全部） |
+| 宽屏分析台 1280×800 | 大字号专属 Bento 布局（基准 `clamp(18px, 1.28vw, 22px)`、紧凑 `clamp(16px, 1.12vw, 20px)`）：左侧栏 6 视图 + 会话列表 + 顶栏会话选择器；总览含 5 卡 KPI（今日消耗点数 / 套餐额度月进度 / 当前会话消耗 / 输出速度 TPS / 上下文占用）、**会话统计卡**（轮次/步数、实际模型、累计 Token、参考费用、输出速度 sparkline、子智能体汇总）、**上下文窗口卡**（分段占比、最近一轮缓存复用 vs 本步新增、子智能体上下文列表）、上下文累计曲线（300K 上限虚线）、放大的每步模型输出/工具结果堆叠图（620×330，纵轴刻度 13.5px）、4 段拆解、上下文占用 Top、轮次审计表、系统/技能文件与工具落盘文件表、子智能体表；另有会话与子智能体、全文搜索与归档、异常与上下文体检、趋势与比价、价目与设置 |
+| 多窗口形态 | `panel` 420×640 · `dashboard` 1280×800 · `pill` 340×52 · `pet` 150×200（纯透明无 Acrylic）· `dock` 6×86 边缘光刃（吸附左/右，健康青玉 / 预算预警琥珀 / 超限或死循环珊瑚）；看板右上角含 `−` 最小化与 `×` 关闭到托盘按钮，关闭后后台继续监控；透明窗按真实窗口区域裁剪圆角（`SetWindowRgn`），四角无方形阴影 |
+| 桌宠状态机 | 情绪随会话推导（idle / think / focus / happy / warn / alert / sleep），死循环嫌疑时发抖 + 脉冲告警；待机呼吸/摆臂动画，按住全身可拖动，单击打开面板；开启「桌宠自动漫步」时会在屏幕右下安全区缓慢走动。**桌面端只保留桌宠图标与表情，不再显示文字状态气泡**；状态文字集中在主面板/看板侧栏状态条 |
 | 子智能体监控 | 运行中 / 等待中 / 已静止分组，主 Agent 标记、轮次、工具、输出 tok、花费、最近活跃 |
 | 异常中心 | 工具报错、空回复、死循环嫌疑、上下文压缩、模型未定价；桌面通知 + 托盘提示 |
 | 全文搜索与归档 | SQLite FTS5 trigram 中英文子串检索（`\u0001…\u0002` 高亮）；导出 Markdown（可选折叠工具结果 / 统计头）、CSV / JSON 报表、配置与价目备份导入导出 |
@@ -28,7 +38,7 @@ dounai-powertools (单二进制)
 │  ├─ src/main.rs             入口：默认 GUI / --mcp / report
 │  ├─ src/lib.rs              AppState、插件（single-instance / autostart / notification / global-shortcut）、后台线程
 │  ├─ src/commands.rs         15 个 IPC 命令（与 src/lib/api.ts 一一对应）
-│  ├─ src/desktop/            windows / vibrancy / tray / watcher / hotkeys
+│  ├─ src/desktop/            windows / vibrancy（Acrylic 材质 + SetWindowRgn 圆角裁剪） / tray / watcher / hotkeys
 │  ├─ core/                   dounai-core：纯 Rust、零 GUI 依赖
 │  │  ├─ collector/           trajectory.jsonl / IndexedDB LevelDB(Snappy) / Preferences 只读解析
 │  │  ├─ storage/             SQLite（WAL）+ FTS5 trigram：agents / anomaly_events / messages_fts / daily_agg / settings / pricing
@@ -38,14 +48,15 @@ dounai-powertools (单二进制)
 │  │  ├─ engine.rs            CoreEngine：增量扫描 → 存储 → 分析 → 快照
 │  │  └─ mcp.rs               STDIO MCP Server（行分隔 JSON-RPC + Content-Length 兼容）
 │  ├─ tauri.conf.json         5 个窗口定义（透明无边框）、bundle 图标
-│  └─ capabilities/           Tauri v2 ACL（窗口拖动 / 事件 / 热键 / 通知 / 自启）
+│  └─ capabilities/           Tauri v2 ACL（窗口拖动 / 最小化 / 关闭 / 事件 / 热键 / 通知 / 自启）
 ├─ src/                       React 19 + TypeScript + Tailwind v4 前端
 │  ├─ styles/                 tokens.css（三主题 RGB token）/ glass.css（Optic Frost 基类）/ widgets.css
-│  ├─ components/             SpineHeader / ContextBreakdownCard / SubagentStrip / TurnList / TrendCharts / ModelCompareCard / PricingStudio / SettingsSearch / BudgetGuard / PetRig / common
+│  ├─ components/             SpineHeader / SessionStatsCard / ContextBreakdownCard / SubagentStrip / TurnList / TrendCharts / ModelCompareCard / PricingStudio / SettingsSearch / BudgetGuard / PetRig / common
 │  ├─ windows/                PanelWindow / DashboardWindow / PillWindow / EdgeDockWindow / PetWindow
 │  ├─ store/usePowertoolsStore.ts   zustand 状态机
 │  └─ lib/                    api.ts（Tauri invoke / 浏览器演示数据自动切换）、demo.ts、format.ts、pet.ts
 ├─ assets/pet/svg/            pet_rig.svg 等 11 姿态矢量桌宠
+├─ docs/screenshots/          README 界面预览图（内置演示数据）
 └─ public/fonts/              Plus Jakarta Sans + IBM Plex Mono 子集（合计 35.8KB < 45KB）
 ```
 
