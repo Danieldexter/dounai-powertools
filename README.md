@@ -1,6 +1,6 @@
 # Doubao Powertools
 
-参考 [agy-powertools](https://github.com/WhiteBr1ck/agy-powertools) 的思路，为 **豆包工作（Doubao Work）桌面端** 做的本地用量 / 上下文监控面板（MVP）。
+为 **豆包工作（Doubao Work）桌面端** 做的本地用量 / 上下文监控面板：`dounai` 桌宠 + 440×620 悬浮面板 + 本地网页看板。仓库：`Danieldexter/dounai-powertools`。
 
 豆包工作没有公开的界面插件接口，本地也不保存官方 token 账单，所以这版只做「本地可验证」的部分：只读扫描 `.sessions` 下的会话轨迹与 system 文件，估算 token 用量、上下文占用、工具调用分布，并起一个本地看板。
 
@@ -21,6 +21,29 @@
 dounai 桌宠（11 张矢量姿态：待机 / 眨眼 / 睡眠 / 漫步 / 挥手 / 忙碌 / 思考 / 警戒 / 告警）：
 
 ![dounai 动作套图](docs/screenshots/pet_sheet.png)
+
+## AI 一键安装提示词
+
+把下面整段复制给有本机终端权限的 AI 助手（例如豆包工作），它会照 GitHub 仓库把本工具装好并启动：
+
+```text
+请帮我在本机（Windows）安装并启动 Doubao Powertools（dounai-powertools）。
+
+GitHub 仓库：https://github.com/Danieldexter/dounai-powertools
+免 Python 的图形安装包：https://github.com/Danieldexter/dounai-powertools/releases/latest （下载 Doubao-Powertools-Windows.zip，解压后双击 Install.bat）
+
+按源码安装，请依次做：
+1. 确认有系统 Python 3.12（%LOCALAPPDATA%\Programs\Python\Python312\python.exe）；没有就用 winget install Python.Python.3.12 安装。
+2. 装依赖：python -m pip install pywebview Pillow
+3. 把仓库下载到 %USERPROFILE%\DoubaoWork\skills\doubao-powertools
+   （git clone https://github.com/Danieldexter/dounai-powertools.git 或下载 zip 解压；目录已存在就先备份再更新）。
+4. 复制一份到 %USERPROFILE%\.agents\skills\doubao-powertools，作为豆包工作用户技能（可选）。
+5. 启动：wscript.exe "%USERPROFILE%\DoubaoWork\skills\doubao-powertools\launch.vbs"
+   （等价于用 pythonw.exe 后台运行 panel.py；常驻后再运行 launch.vbs 会唤起已有面板，不会重复启动）。
+6. 验证：python monitor.py report 能打印当前会话的上下文 / token 摘要，说明已读到 .sessions 数据。
+7. 完成后告诉我怎么用：托盘 dounai 图标或 Alt+Shift+P 打开面板；托盘右键「退出程序」退出。
+只做以上操作，不要改系统其它设置。
+```
 
 ## 功能
 
@@ -60,15 +83,6 @@ python monitor.py serve --open
    └─ socket\findings.jsonl
 ```
 
-## 与 agy-powertools 的差距（为什么不能 1:1）
-
-| 能力 | agy-powertools | 本工具 |
-|---|---|---|
-| 挂载方式 | 注入 Antigravity 客户端界面（本机调试接口） | 独立本地网页看板，不注入客户端 UI |
-| 官方 token / 额度 | 读 Antigravity 本地库 + 额度估算 | 拿不到，只有启发式估算；真实额度在客户端「头像 → 额度状态」 |
-| 多账号 / 代理 / 会话分支 / 汉化 | 有 | 无 |
-| 数据来源 | Antigravity SQLite + JSONL | 豆包工作 `.sessions` 轨迹与 system 文件 |
-
 ## 估算口径
 
 - CJK 字符（含全角标点）按 1 token/字
@@ -76,9 +90,9 @@ python monitor.py serve --open
 - 工具调用按 `arguments` JSON 文本估算，结果按 `content` 估算
 - 上下文中不包含客户端未落盘的 system prompt，所以实际值通常比估算值更大
 
-## dounai 面板（默认悬浮窗）与系统托盘
+## dounai 面板（悬浮窗）与系统托盘
 
-默认入口是 `panel.py` + `panel.html`（pywebview + WebView2 / 系统 Python 3.12）：
+入口是 `panel.py` + `panel.html`（pywebview + WebView2 / 系统 Python 3.12）：
 
 - 440×620 四标签信息面板（概览 / 明细 / 趋势 / 设置），可收起为桌宠 `dounai` 或胶囊（设置 →「收起的形态」）
 - **右下角系统托盘图标**（`assets/pet/dounai.ico`，dounai 头部裁剪生成）：悬停提示显示 `dounai · 当前模型 · 豆包倍率/口径 · 上下文 %`；左键或双击打开面板；右键菜单「打开面板 / 显示桌宠 / 隐藏到托盘 / 退出程序」；`TaskbarCreated` 后自动重建图标
@@ -88,30 +102,11 @@ python monitor.py serve --open
 - **重新打开**：左键点托盘图标；或按全局热键 `Alt+Shift+P`；或双击桌面/开始菜单快捷方式 `Doubao Powertools.lnk` —— 常驻进程存活时 `launch.vbs` 会写 `panel_show.flag` 让旧实例显示面板，不会重复启动
 - 桌宠形态仍支持 `Alt+Shift+W` 全局热键切换点击穿透
 
-## 旧版悬浮窗（widget.py，已不作为默认）
-
-`widget.py` 是一个置顶、无边框、可拖动、半透明的桌面悬浮卡片（纯 tkinter，无依赖）：
-
-- 大数字显示当前上下文估算 tokens 与占比，带进度条（>60% 变黄，>85% 变红）
-- 底部显示轮次 / 工具调用次数 / 占用最多的工具
-- 右上角按钮：`↻` 刷新、`–` 收起/展开、`✕` 关闭；点「上限 128K ▸」循环切换 64K/128K/200K/256K
-- 双击卡片空白处：自动拉起本地服务并在浏览器打开完整看板
-- 位置、上限、收起状态记录在 `widget_state.json`，下次打开还原
-
 ## 面板增强：自设额度双环 & 压缩事件
 
 - **自设额度 · 本周单环**：概览页显示本周（周一起，本地时区）的估算花费和自设周限额水位；5 小时额度暂未使用，界面先隐藏（设置项与双环中 5 小时部分都不显示，后端仍保留 `quota_h5_budget` 以便以后恢复）。在「设置 → 预算与窗口」填写 `quota_week_budget`（默认 0 = 未启用）；水位环 <70% 玉青、≥70% 琥珀、≥100% 珊瑚；仅为自设参考，不是官方限额，也不触发系统通知
 - **压缩事件 · 回落差值**：`history_index.py` 新增 `compact_events` 表；当同一会话的 trajectory 被客户端截断/重写且累计输入回落时记录 `from_tokens → to_tokens`、回落 token 数与百分比，概览页卡片展示最近事件。属于疑似 `/compact` 信号，不是官方事件；正常追加写入不会误报
 - **模型自动识别与豆包倍率**：面板每次刷新都会只读扫描客户端 IndexedDB 中最新写入的 `model_name`（按 LevelDB 写入序号取最新，不再按出现次数），在客户端切换模型并产生记录后自动跟随；同时读取 `%LOCALAPPDATA%\DoubaoWork\User Data\Default\Preferences` 里 `saman.local_storage_for_web["frontend-request-cache"]` 缓存的豆包模型目录（本机识别 20 个模型：豆包 2.2 Turbo 0.05x、DeepSeek V4.1 Flash 0.01x、豆包 2.1 Pro 0.65x、Qwen 4 Max 0.47x、GLM 5.4 0.80x、Kimi K3.1 Pro 0.95x、MiniMax M4 0.38x 等），按模型名称自动匹配倍率并显示在概览、设置页和托盘悬浮提示里；目录快照落盘 `panel_models_cache.json`，Preferences 未变化时走内存缓存。计费口径默认「豆包倍率（自动匹配）」= 基准价 × 当前模型倍率；未单独配置单价的模型按 DeepSeek V4.1 Flash 挂牌价 × 该模型倍率估算（可在设置 → 价目表为任意模型填写专属单价），`自动（小额免费）` 按免费；仅本地估算，非官方账单。轨迹文件本身没有逐轮模型字段，历史轮次统一按当前检测到的模型估算
-
-启动方式（双击 `start-widget.bat`，或）：
-
-```powershell
-pythonw widget.py
-```
-
-> 注意：豆包工作沙箱内置的 python 没有 Tcl/Tk 数据文件，跑 tkinter 会报 init.tcl 找不到；
-> 用系统安装的 Python 3.12（`%LOCALAPPDATA%\Programs\Python\Python312\pythonw.exe`）即可，`start-widget.bat` 已优先用它。
 
 ## 桌宠（SVG 动作套图）
 
