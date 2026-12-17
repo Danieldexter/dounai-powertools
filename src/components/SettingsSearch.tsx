@@ -214,7 +214,7 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
               <span className="row gap-5">
                 <select
                   className="select select--sm"
-                  style={{ height: 26, fontSize: '0.76rem', width: 112 }}
+                  style={{ height: 30, fontSize: '0.8rem', width: 148 }}
                   value={planPreset}
                   onChange={(e) => {
                     const v = e.target.value;

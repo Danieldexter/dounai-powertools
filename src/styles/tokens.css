@@ -130,12 +130,12 @@ html {
 html[data-density="compact"] {
   font-size: 12px;
 }
-/* 宽屏看板（1280×800 起）随窗口尺寸放大：基准 16px，拉大窗口字也跟着变大 */
+/* 宽屏看板（1280×800 起）随窗口尺寸放大：基准 18px，拉大窗口字也跟着变大 */
 html[data-view="dashboard"] {
-  font-size: clamp(16px, 1.16vw, 19px);
+  font-size: clamp(18px, 1.28vw, 22px);
 }
 html[data-view="dashboard"][data-density="compact"] {
-  font-size: clamp(14px, 1.05vw, 17px);
+  font-size: clamp(16px, 1.12vw, 20px);
 }
 
 * {
