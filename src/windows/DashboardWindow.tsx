@@ -113,14 +113,14 @@ function Kpi({
         >
           {icon}
         </span>
-        <span className="tiny t-muted" style={{ fontWeight: 600 }}>
+        <span className="t-muted" style={{ fontWeight: 600, fontSize: '0.88rem' }}>
           {label}
         </span>
       </div>
-      <div className="mono" style={{ fontSize: '1.48rem', fontWeight: 700, letterSpacing: '-0.02em', lineHeight: 1.15 }}>
+      <div className="mono" style={{ fontSize: '1.62rem', fontWeight: 700, letterSpacing: '-0.02em', lineHeight: 1.15 }}>
         {value}
       </div>
-      {sub && <div className="tiny t-muted" style={{ lineHeight: 1.4 }}>{sub}</div>}
+      {sub && <div className="t-muted" style={{ fontSize: '0.84rem', lineHeight: 1.4 }}>{sub}</div>}
       {extra}
     </div>
   );
@@ -156,14 +156,14 @@ function CumChart({ points, limit }: { points: number[]; limit: number }) {
       {ticks.map((tv, i) => (
         <g key={i}>
           <line x1={padL} x2={W - padR} y1={ys(tv)} y2={ys(tv)} stroke="rgb(var(--ink-rgb) / 0.08)" strokeDasharray={i === 0 ? undefined : '2 3'} />
-          <text x={padL - 6} y={ys(tv) + 3} textAnchor="end" fontSize="9.5" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
+          <text x={padL - 6} y={ys(tv) + 3} textAnchor="end" fontSize="11.5" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
             {compactTok(tv)}
           </text>
         </g>
       ))}
       {/* 上限虚线 */}
       <line x1={padL} x2={W - padR} y1={ys(limit)} y2={ys(limit)} stroke="rgb(var(--coral-rgb) / 0.72)" strokeWidth="1.2" strokeDasharray="5 4" />
-      <text x={W - padR - 2} y={ys(limit) - 4} textAnchor="end" fontSize="9.5" fill="rgb(var(--coral-rgb))" fontFamily="IBM Plex Mono, monospace">
+      <text x={W - padR - 2} y={ys(limit) - 4} textAnchor="end" fontSize="11.5" fill="rgb(var(--coral-rgb))" fontFamily="IBM Plex Mono, monospace">
         上限 {compactTok(limit)}
       </text>
       {n > 0 && (
@@ -172,13 +172,13 @@ function CumChart({ points, limit }: { points: number[]; limit: number }) {
           <path d={line} fill="none" stroke="rgb(var(--accent-rgb))" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round" />
           <circle cx={xs(n - 1)} cy={ys(last)} r="3.2" fill="rgb(var(--accent-rgb))" />
           <circle cx={xs(n - 1)} cy={ys(last)} r="7" fill="rgb(var(--accent-rgb) / 0.18)" />
-          <text x={Math.min(xs(n - 1), W - padR - 44)} y={Math.max(padT + 8, ys(last) - 9)} textAnchor="end" fontSize="10" fontWeight="700" fill="rgb(var(--ink-rgb))" fontFamily="IBM Plex Mono, monospace">
+          <text x={Math.min(xs(n - 1), W - padR - 44)} y={Math.max(padT + 8, ys(last) - 9)} textAnchor="end" fontSize="12" fontWeight="700" fill="rgb(var(--ink-rgb))" fontFamily="IBM Plex Mono, monospace">
             {compactTok(last)}
           </text>
-          <text x={padL} y={H - 6} fontSize="9.5" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
+          <text x={padL} y={H - 6} fontSize="11.5" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
             第 1 轮
           </text>
-          <text x={W - padR} y={H - 6} textAnchor="end" fontSize="9.5" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
+          <text x={W - padR} y={H - 6} textAnchor="end" fontSize="11.5" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
             第 {Math.max(1, n - 1)} 轮
           </text>
         </>
@@ -217,7 +217,7 @@ function StepChart({ steps }: { steps: AgentInfo['steps'] }) {
           return (
             <g key={i}>
               <line x1={padL} x2={W - padR} y1={y} y2={y} stroke="rgb(var(--ink-rgb) / 0.08)" strokeDasharray={i === 0 ? undefined : '2 3'} />
-              <text x={padL - 5} y={y + 3} textAnchor="end" fontSize="9.5" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
+              <text x={padL - 5} y={y + 3} textAnchor="end" fontSize="11.5" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
                 {compactTok(tv)}
               </text>
             </g>
@@ -247,7 +247,7 @@ function StepChart({ steps }: { steps: AgentInfo['steps'] }) {
                 <title>{`第 ${s.step} 步 · 助手 ${compactTok(s.assistant_tokens)} + 工具 ${compactTok(s.tool_tokens)} · 累计 ${compactTok(s.cum)}`}</title>
               </rect>
               {i % xEvery === 0 && (
-                <text x={padL + slot * i + slot / 2} y={H - 6} textAnchor="middle" fontSize="9" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
+                <text x={padL + slot * i + slot / 2} y={H - 6} textAnchor="middle" fontSize="10.5" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
                   {s.step}
                 </text>
               )}
@@ -326,7 +326,7 @@ function TurnAuditRow({ t, pricing }: { t: TurnRow; pricing: SnapshotPayload['pr
           {(t.flags ?? []).map((f) => {
             const meta = FLAG_CHIP[f] ?? { label: flagLabel(f), cls: '' };
             return (
-              <span key={f} className={`chip ${meta.cls}`} style={{ height: 17, fontSize: '0.64rem', padding: '0 4px' }}>
+              <span key={f} className={`chip ${meta.cls}`} style={{ height: 17, fontSize: '0.84rem', padding: '0 4px' }}>
                 {meta.label}
               </span>
             );
@@ -373,17 +373,19 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
           label="今日消耗"
           value={
             <>
-              {fmtPoints(todayPts)} <span style={{ fontSize: '0.78rem', fontWeight: 600 }} className="t-muted">点</span>
+              {fmtPoints(todayPts)} <span style={{ fontSize: '0.9rem', fontWeight: 600 }} className="t-muted">点</span>
             </>
           }
           sub={
             <>
-              ≈ {money(cost.today_cny, pricing)} · 今日 {cost.today_turns} 轮 · 入 {compactTok(cost.today_in)} / 出 {compactTok(cost.today_out)} tok
+              ≈ {money(cost.today_cny, pricing)} · {cost.today_turns} 轮
+              <br />
+              入 {compactTok(cost.today_in)} / 出 {compactTok(cost.today_out)} tok
             </>
           }
           extra={
-            <span className="row gap-4 tiny" style={{ color: 'rgb(var(--jade-rgb))', fontWeight: 600 }}>
-              <ArrowDownRight size={11} /> 缓存省 {fmtPoints(todaySavedPts)} 点（≈ {money(cost.today_saved_cny, pricing)}）
+            <span className="row gap-4 tiny" style={{ color: 'rgb(var(--jade-rgb))', fontWeight: 600 }} title={`≈ ${money(cost.today_saved_cny, pricing)}`}>
+              <ArrowDownRight size={12} /> 缓存省 {fmtPoints(todaySavedPts)} 点
             </span>
           }
         />
@@ -398,9 +400,10 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
             )
           }
           tone={planTone}
+          hint="套餐额度按自然月统计；1 元 = 100 点为默认换算口径，可在设置中调整"
           sub={
             planQuota > 0 ? (
-              <>本月已用 {fmtPoints(monthPts)} / {fmtPoints(planQuota, 0)} 点</>
+              <>本月 {fmtPoints(monthPts)} / {fmtPoints(planQuota, 0)} 点</>
             ) : (
               <>本月已消耗 {fmtPoints(monthPts)} 点 · 本周 {fmtPoints(weekPts)} 点</>
             )
@@ -411,9 +414,9 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
                 <div className={`progress progress--${planTone === 'jade' ? 'jade' : planTone === 'amber' ? 'amber' : planTone === 'coral' ? 'coral' : ''}`} style={{ height: 5, marginTop: 2 }}>
                   <i style={{ width: `${Math.min(100, Math.max(2, planPct ?? 0))}%` }} />
                 </div>
-                <div className="row-between tiny t-muted" style={{ marginTop: 4 }}>
-                  <span>剩余 <b className="mono" style={{ color: `rgb(var(--${planTone}-rgb))` }}>{fmtPoints(planRemain)} 点</b></span>
-                  <span>1 元 = {fmtPoints(rate, 0)} 点 · 按月</span>
+                <div className="row-between tiny t-muted" style={{ marginTop: 4, gap: 6, whiteSpace: 'nowrap' }}>
+                  <span>余 <b className="mono" style={{ color: `rgb(var(--${planTone}-rgb))` }}>{fmtPoints(planRemain)}</b> 点</span>
+                  <span>1元=100点</span>
                 </div>
               </div>
             ) : (
@@ -426,13 +429,15 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
           label="当前会话消耗"
           value={
             <>
-              {fmtPoints(sessionPts)} <span style={{ fontSize: '0.78rem', fontWeight: 600 }} className="t-muted">点</span>
+              {fmtPoints(sessionPts)} <span style={{ fontSize: '0.9rem', fontWeight: 600 }} className="t-muted">点</span>
             </>
           }
           tone="amber"
           sub={
             <>
-              ≈ {money(cost.session_cny, pricing)} · {session?.turns ?? 0} 轮 · {session?.tool_calls ?? 0} 工具 · 输出 {compactTok(session?.out_tokens ?? 0)} tok
+              ≈ {money(cost.session_cny, pricing)} · {session?.turns ?? 0} 轮
+              <br />
+              {session?.tool_calls ?? 0} 工具 · 输出 {compactTok(session?.out_tokens ?? 0)}
             </>
           }
           extra={<span className="tiny t-muted">燃烧速率 {fmtPoints(burnPts)} 点/h</span>}
@@ -444,7 +449,7 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
           value={
             tps > 0 ? (
               <>
-                {tps.toFixed(1)} <span style={{ fontSize: '0.78rem', fontWeight: 600 }} className="t-muted">TPS</span>
+                {tps.toFixed(1)} <span style={{ fontSize: '0.9rem', fontWeight: 600 }} className="t-muted">TPS</span>
               </>
             ) : (
               '—'
@@ -481,7 +486,9 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
           sub={
             ctx ? (
               <>
-                {compactTok(ctx.used)} / {compactTok(ctx.total)} tok · 缓存命中 {ctx.cache_hit_pct !== null ? pct(ctx.cache_hit_pct, 0) : '—'}
+                {compactTok(ctx.used)}/{compactTok(ctx.total)}
+                <br />
+                缓存命中 {ctx.cache_hit_pct !== null ? pct(ctx.cache_hit_pct, 0) : '—'}
               </>
             ) : (
               '暂无上下文数据'
@@ -497,8 +504,8 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
           <div className="row-between" style={{ marginBottom: 4 }}>
             <div className="row gap-6">
               <Activity size={14} className="t-accent" />
-              <span style={{ fontWeight: 700, fontSize: '0.98rem' }}>上下文累计曲线</span>
-              <span className="chip" style={{ height: 18, fontSize: '0.68rem' }}>{session?.agent ? '主 Agent' : '会话'}</span>
+              <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>上下文累计曲线</span>
+              <span className="chip" style={{ height: 18, fontSize: '0.86rem' }}>{session?.agent ? '主 Agent' : '会话'}</span>
             </div>
             <div className="row gap-8 tiny t-muted">
               <span>
@@ -519,7 +526,7 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
           <div className="row-between" style={{ marginBottom: 4 }}>
             <div className="row gap-6">
               <Layers size={14} className="t-accent" />
-              <span style={{ fontWeight: 700, fontSize: '0.98rem' }}>每步模型输出 / 工具结果</span>
+              <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>每步模型输出 / 工具结果</span>
             </div>
             <span className="tiny t-muted">
               助手输出 {compactTok(agent?.model_out_tokens ?? 0)} tok · 工具调用 {agent?.tool_calls ?? 0} 次
@@ -537,7 +544,7 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
           <div className="row-between" style={{ marginBottom: 8 }}>
             <div className="row gap-6">
               <Flame size={14} className="t-coral" />
-              <span style={{ fontWeight: 700, fontSize: '0.98rem' }}>上下文占用 Top</span>
+              <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>上下文占用 Top</span>
             </div>
             <span className="tiny t-muted">单条消息 / 工具输出</span>
           </div>
@@ -550,8 +557,8 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
                     <div className="row-between gap-8">
                       <span className="row gap-5" style={{ minWidth: 0 }}>
                         <span className="mono tiny t-muted" style={{ width: 12, flex: 'none' }}>{i + 1}</span>
-                        <span className="chip" style={{ height: 17, fontSize: '0.64rem', padding: '0 5px', flex: 'none' }}>{roleLabel(it.role)}</span>
-                        <span className="truncate" style={{ fontSize: '0.82rem', fontWeight: 600 }} title={it.label}>{it.label}</span>
+                        <span className="chip" style={{ height: 17, fontSize: '0.84rem', padding: '0 5px', flex: 'none' }}>{roleLabel(it.role)}</span>
+                        <span className="truncate" style={{ fontSize: '0.9rem', fontWeight: 600 }} title={it.label}>{it.label}</span>
                       </span>
                       <span className="mono tiny" style={{ fontWeight: 700, flex: 'none' }}>{compactTok(it.tokens)}</span>
                     </div>
@@ -577,13 +584,13 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
           <div className="row-between" style={{ marginBottom: 8 }}>
             <div className="row gap-6">
               <ListTree size={14} className="t-accent" />
-              <span style={{ fontWeight: 700, fontSize: '0.98rem' }}>轮次审计表</span>
-              <span className="chip" style={{ height: 18, fontSize: '0.68rem' }}>{snapshot.turns.length} 轮</span>
+              <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>轮次审计表</span>
+              <span className="chip" style={{ height: 18, fontSize: '0.86rem' }}>{snapshot.turns.length} 轮</span>
             </div>
             <span className="tiny t-muted">按时间正序 · 估算值，非官方账单</span>
           </div>
           <div className="scroll-y" style={{ maxHeight: 248, borderRadius: 10, border: '1px solid rgb(var(--ink-rgb) / 0.07)' }}>
-            <table className="tbl" style={{ fontSize: '0.76rem' }}>
+            <table className="tbl" style={{ fontSize: '0.86rem' }}>
               <thead>
                 <tr>
                   <th>#</th>
@@ -618,7 +625,7 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
             {(agent?.sys_files ?? []).length === 0 ? (
               <div className="tiny t-muted" style={{ padding: '12px 0' }}>暂无文件记录</div>
             ) : (
-              <table className="tbl" style={{ fontSize: '0.74rem' }}>
+              <table className="tbl" style={{ fontSize: '0.84rem' }}>
                 <thead>
                   <tr>
                     <th>文件</th>
@@ -650,7 +657,7 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
             {(agent?.tool_result_files ?? []).length === 0 ? (
               <div className="tiny t-muted" style={{ padding: '12px 0' }}>暂无落盘文件</div>
             ) : (
-              <table className="tbl" style={{ fontSize: '0.74rem' }}>
+              <table className="tbl" style={{ fontSize: '0.84rem' }}>
                 <thead>
                   <tr>
                     <th>文件</th>
@@ -712,7 +719,7 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
           <div className="row-between" style={{ marginBottom: 4 }}>
             <div className="row gap-6">
               <ChartColumn size={14} className="t-accent" />
-              <span style={{ fontWeight: 700, fontSize: '0.98rem' }}>近 30 天用量</span>
+              <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>近 30 天用量</span>
             </div>
             <span className="tiny t-muted">活跃 {trend.totals.active_days} 天 · {fmtInt(trend.totals.turns)} 轮</span>
           </div>
@@ -722,14 +729,14 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
           <div className="row-between" style={{ marginBottom: 6 }}>
             <div className="row gap-6">
               <Sparkles size={14} className="t-accent" />
-              <span style={{ fontWeight: 700, fontSize: '0.98rem' }}>会话消耗 Top</span>
+              <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>会话消耗 Top</span>
             </div>
             <span className="tiny t-muted">近 30 天</span>
           </div>
           {trend.top_sessions.length === 0 ? (
             <div className="tiny t-muted" style={{ padding: '12px 0' }}>暂无会话消耗数据</div>
           ) : (
-            <table className="tbl" style={{ fontSize: '0.76rem' }}>
+            <table className="tbl" style={{ fontSize: '0.86rem' }}>
               <thead>
                 <tr>
                   <th>会话</th>
@@ -810,8 +817,8 @@ function SessionsView({ snapshot, selectedId }: { snapshot: SnapshotPayload; sel
         <div className="row-between" style={{ marginBottom: 8 }}>
           <div className="row gap-6">
             <ListTree size={14} className="t-accent" />
-            <span style={{ fontWeight: 700, fontSize: '0.98rem' }}>会话列表</span>
-            <span className="chip" style={{ height: 18, fontSize: '0.68rem' }}>{snapshot.sessions.length} 个</span>
+            <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>会话列表</span>
+            <span className="chip" style={{ height: 18, fontSize: '0.86rem' }}>{snapshot.sessions.length} 个</span>
           </div>
           <span className="tiny t-muted">点击行切换当前查看会话 · 固定后主面板始终跟随该会话</span>
         </div>
@@ -859,12 +866,12 @@ function SessionsView({ snapshot, selectedId }: { snapshot: SnapshotPayload; sel
                         {s.title || s.session}
                       </span>
                       {isPinned && (
-                        <span className="chip chip-accent" style={{ height: 17, fontSize: '0.64rem', flex: 'none' }}>
+                        <span className="chip chip-accent" style={{ height: 17, fontSize: '0.84rem', flex: 'none' }}>
                           <Pin size={9} /> 已固定
                         </span>
                       )}
                       {s.agent_count > 1 && (
-                        <span className="chip" style={{ height: 17, fontSize: '0.64rem', flex: 'none' }} title="含子智能体数量">
+                        <span className="chip" style={{ height: 17, fontSize: '0.84rem', flex: 'none' }} title="含子智能体数量">
                           <Bot size={9} /> {s.agent_count}
                         </span>
                       )}
@@ -905,7 +912,7 @@ function SessionsView({ snapshot, selectedId }: { snapshot: SnapshotPayload; sel
             <div className="row-between gap-8">
               <div className="row gap-6" style={{ minWidth: 0 }}>
                 <Bot size={14} className="t-accent" />
-                <span className="truncate" style={{ fontWeight: 700, fontSize: '0.98rem' }} title={sel.title || sel.session}>
+                <span className="truncate" style={{ fontWeight: 700, fontSize: '1.06rem' }} title={sel.title || sel.session}>
                   {sessionLabel(sel)}
                 </span>
               </div>
@@ -929,15 +936,15 @@ function SessionsView({ snapshot, selectedId }: { snapshot: SnapshotPayload; sel
             </div>
             <div className="row gap-8">
               <Ring value={(sel.context_pct ?? 0) / 100} size={44} strokeWidth={5} color={sel.context_pct !== null && sel.context_pct >= 75 ? 'rgb(var(--coral-rgb))' : sel.context_pct !== null && sel.context_pct >= 50 ? 'rgb(var(--amber-rgb))' : 'rgb(var(--jade-rgb))'}>
-                <span className="mono" style={{ fontSize: '0.64rem' }}>{sel.context_pct !== null ? pct(sel.context_pct, 0) : '—'}</span>
+                <span className="mono" style={{ fontSize: '0.84rem' }}>{sel.context_pct !== null ? pct(sel.context_pct, 0) : '—'}</span>
               </Ring>
               <div className="grow">
-                <div style={{ fontWeight: 600, fontSize: '0.82rem' }}>上下文占用</div>
+                <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>上下文占用</div>
                 <div className="tiny t-muted" style={{ marginTop: 2 }}>
                   {sel.last_active ? `最近活跃 ${sel.last_active}` : relTime(sel.last_active_ts)}
                 </div>
               </div>
-              <button type="button" className="btn" style={{ height: 26, fontSize: '0.76rem' }} onClick={() => setDashView('anomalies')}>
+              <button type="button" className="btn" style={{ height: 26, fontSize: '0.86rem' }} onClick={() => setDashView('anomalies')}>
                 <Stethoscope size={12} /> 上下文体检
               </button>
             </div>
@@ -962,10 +969,10 @@ function SessionsView({ snapshot, selectedId }: { snapshot: SnapshotPayload; sel
             <div className="row-between" style={{ marginBottom: 8 }}>
               <div className="row gap-6">
                 <Sparkles size={14} className="t-accent" />
-                <span style={{ fontWeight: 700, fontSize: '0.98rem' }}>子智能体监控</span>
-                <span className="chip chip-jade" style={{ height: 18, fontSize: '0.68rem' }}>运行中 {groups.running.length}</span>
-                <span className="chip chip-amber" style={{ height: 18, fontSize: '0.68rem' }}>等待中 {groups.waiting.length}</span>
-                <span className="chip" style={{ height: 18, fontSize: '0.68rem' }}>已静止 {groups.idle.length}</span>
+                <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>子智能体监控</span>
+                <span className="chip chip-jade" style={{ height: 18, fontSize: '0.86rem' }}>运行中 {groups.running.length}</span>
+                <span className="chip chip-amber" style={{ height: 18, fontSize: '0.86rem' }}>等待中 {groups.waiting.length}</span>
+                <span className="chip" style={{ height: 18, fontSize: '0.86rem' }}>已静止 {groups.idle.length}</span>
               </div>
               {loadingSubs && <LoaderCircle size={13} className="spin-slow t-accent" />}
             </div>
@@ -1000,7 +1007,7 @@ function SessionsView({ snapshot, selectedId }: { snapshot: SnapshotPayload; sel
                             </div>
                           </td>
                           <td>
-                            <span className="row gap-4" style={{ color: st.color, fontSize: '0.76rem', fontWeight: 600 }}>
+                            <span className="row gap-4" style={{ color: st.color, fontSize: '0.86rem', fontWeight: 600 }}>
                               <i className={a.status === 'running' ? 'dot dot--running' : 'dot'} style={{ background: a.status === 'running' ? undefined : st.color }} />
                               {st.text}
                             </span>
@@ -1068,7 +1075,7 @@ function SearchView({ snapshot }: { snapshot: SnapshotPayload }) {
       <div className="glass-card" style={{ padding: '13px 14px' }}>
         <div className="row gap-6" style={{ marginBottom: 8 }}>
           <Search size={14} className="t-accent" />
-          <span style={{ fontWeight: 700, fontSize: '0.98rem' }}>历史全文搜索</span>
+          <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>历史全文搜索</span>
           <span className="tiny t-muted">SQLite FTS5 trigram 索引 · 支持中英文子串与多关键词 AND</span>
         </div>
         <div className="row gap-6">
@@ -1120,7 +1127,7 @@ function SearchView({ snapshot }: { snapshot: SnapshotPayload }) {
             <span style={{ fontWeight: 700, fontSize: '0.92rem' }}>
               搜索结果 <span className="t-accent">{results.length}</span> 条
             </span>
-            <button type="button" className="btn btn-ghost" style={{ height: 22, fontSize: '0.74rem' }} onClick={() => setResults(null)}>
+            <button type="button" className="btn btn-ghost" style={{ height: 22, fontSize: '0.84rem' }} onClick={() => setResults(null)}>
               返回归档
             </button>
           </div>
@@ -1157,7 +1164,7 @@ function SearchView({ snapshot }: { snapshot: SnapshotPayload }) {
         <div className="glass-card" style={{ padding: '13px 14px' }}>
           <div className="row gap-6" style={{ marginBottom: 8 }}>
             <FileText size={14} className="t-accent" />
-            <span style={{ fontWeight: 700, fontSize: '0.98rem' }}>导出当前会话 Markdown</span>
+            <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>导出当前会话 Markdown</span>
           </div>
           <div className="tiny t-muted" style={{ marginBottom: 8 }}>
             当前会话：<b style={{ color: 'rgb(var(--secondary-rgb))' }}>{session?.title || activeId || '无'}</b> · {session?.turns ?? 0} 轮 · {session?.tool_calls ?? 0} 次工具调用
@@ -1178,7 +1185,7 @@ function SearchView({ snapshot }: { snapshot: SnapshotPayload }) {
                   style={{ accentColor: 'rgb(var(--accent-rgb))' }}
                 />
                 <span>
-                  <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>{label}</span>
+                  <span style={{ fontSize: '0.9rem', fontWeight: 600 }}>{label}</span>
                   <span className="tiny t-muted" style={{ marginLeft: 6 }}>{hint}</span>
                 </span>
               </label>
@@ -1187,7 +1194,7 @@ function SearchView({ snapshot }: { snapshot: SnapshotPayload }) {
           <button
             type="button"
             className="btn btn-primary"
-            style={{ height: 30, marginTop: 10, fontSize: '0.82rem' }}
+            style={{ height: 30, marginTop: 10, fontSize: '0.9rem' }}
             disabled={!activeId}
             onClick={() => {
               if (activeId) void exportMd(activeId, opts);
@@ -1204,7 +1211,7 @@ function SearchView({ snapshot }: { snapshot: SnapshotPayload }) {
         <div className="glass-card" style={{ padding: '13px 14px' }}>
           <div className="row gap-6" style={{ marginBottom: 8 }}>
             <Archive size={14} className="t-accent" />
-            <span style={{ fontWeight: 700, fontSize: '0.98rem' }}>归档与报表</span>
+            <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>归档与报表</span>
           </div>
           <div className="glass-inset row gap-6" style={{ padding: '7px 9px', marginBottom: 8 }}>
             <FolderOpen size={13} className="t-muted" style={{ flex: 'none' }} />
@@ -1237,10 +1244,10 @@ function SearchView({ snapshot }: { snapshot: SnapshotPayload }) {
             </button>
           </div>
           <div className="row gap-6" style={{ marginTop: 10, flexWrap: 'wrap' }}>
-            <button type="button" className="btn" style={{ height: 26, fontSize: '0.76rem' }} onClick={() => void exportBundle()}>
+            <button type="button" className="btn" style={{ height: 26, fontSize: '0.86rem' }} onClick={() => void exportBundle()}>
               <Download size={12} /> 导出配置备份
             </button>
-            <button type="button" className="btn btn-ghost" style={{ height: 26, fontSize: '0.76rem' }} onClick={() => void updateSettings({ follow_doubao: !snapshot.settings.follow_doubao })}>
+            <button type="button" className="btn btn-ghost" style={{ height: 26, fontSize: '0.86rem' }} onClick={() => void updateSettings({ follow_doubao: !snapshot.settings.follow_doubao })}>
               {snapshot.settings.follow_doubao ? '关闭窗口跟随' : '开启窗口跟随'}
             </button>
           </div>
@@ -1325,8 +1332,8 @@ function AnomaliesView({ snapshot, selectedId }: { snapshot: SnapshotPayload; se
           <div className="row-between" style={{ marginBottom: 9 }}>
             <div className="row gap-6">
               <ShieldCheck size={14} className="t-accent" />
-              <span style={{ fontWeight: 700, fontSize: '0.98rem' }}>异常中心</span>
-              <span className="chip chip-coral" style={{ height: 18, fontSize: '0.68rem' }}>{anomalies.length} 条</span>
+              <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>异常中心</span>
+              <span className="chip chip-coral" style={{ height: 18, fontSize: '0.86rem' }}>{anomalies.length} 条</span>
             </div>
             <span className="tiny t-muted">本地启发式检测 · 不修改豆包客户端</span>
           </div>
@@ -1359,7 +1366,7 @@ function AnomaliesView({ snapshot, selectedId }: { snapshot: SnapshotPayload; se
                           {anomalyLabel(a.kind)}
                         </span>
                         <span className="chip" style={{ height: 18, fontSize: '0.66rem', padding: '0 5px' }}>#{a.turn_seq}</span>
-                        <span className="truncate" style={{ fontWeight: 600, fontSize: '0.82rem' }} title={a.summary}>{a.summary}</span>
+                        <span className="truncate" style={{ fontWeight: 600, fontSize: '0.9rem' }} title={a.summary}>{a.summary}</span>
                       </div>
                       <span className="mono tiny t-muted" style={{ flex: 'none' }}>{fmtDateTime(a.ts)}</span>
                     </div>
@@ -1396,10 +1403,10 @@ function AnomaliesView({ snapshot, selectedId }: { snapshot: SnapshotPayload; se
         <div className="row-between">
           <div className="row gap-6">
             <Stethoscope size={14} className="t-accent" />
-            <span style={{ fontWeight: 700, fontSize: '0.98rem' }}>上下文体检</span>
-            <span className="chip" style={{ height: 18, fontSize: '0.68rem' }}>≥75% 自动提示</span>
+            <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>上下文体检</span>
+            <span className="chip" style={{ height: 18, fontSize: '0.86rem' }}>≥75% 自动提示</span>
           </div>
-          <button type="button" className="btn" style={{ height: 24, fontSize: '0.74rem', padding: '0 8px' }} onClick={() => loadAudit(sessionId)} disabled={loading}>
+          <button type="button" className="btn" style={{ height: 24, fontSize: '0.84rem', padding: '0 8px' }} onClick={() => loadAudit(sessionId)} disabled={loading}>
             {loading ? <LoaderCircle size={11} className="spin-slow" /> : <RefreshCw size={11} />} 重新体检
           </button>
         </div>
@@ -1456,8 +1463,8 @@ function AnomaliesView({ snapshot, selectedId }: { snapshot: SnapshotPayload; se
                         <div className="row-between gap-8">
                           <span className="row gap-5" style={{ minWidth: 0, flex: 1 }}>
                             <span className="mono tiny t-muted" style={{ width: 12, flex: 'none' }}>{i + 1}</span>
-                            <span className="chip" style={{ height: 17, fontSize: '0.64rem', padding: '0 5px', flex: 'none' }}>{kindName[sp.kind] ?? sp.kind}</span>
-                            <span className="truncate" style={{ fontWeight: 600, fontSize: '0.82rem', flex: 1, minWidth: 0 }} title={sp.label}>{sp.label}</span>
+                            <span className="chip" style={{ height: 17, fontSize: '0.84rem', padding: '0 5px', flex: 'none' }}>{kindName[sp.kind] ?? sp.kind}</span>
+                            <span className="truncate" style={{ fontWeight: 600, fontSize: '0.9rem', flex: 1, minWidth: 0 }} title={sp.label}>{sp.label}</span>
                           </span>
                           <span className="mono tiny" style={{ flex: 'none', fontWeight: 700, whiteSpace: 'nowrap' }}>
                             {compactTok(sp.tokens)} <span className="t-muted" style={{ fontWeight: 400 }}>· {pct(sp.pct, 1)}</span>
@@ -1539,7 +1546,7 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
         <div className="row-between" style={{ marginBottom: 4 }}>
           <div className="row gap-6">
             <ChartColumn size={14} className="t-accent" />
-            <span style={{ fontWeight: 700, fontSize: '0.98rem' }}>近 30 天用量趋势</span>
+            <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>近 30 天用量趋势</span>
             <span className="row gap-4 tiny t-muted" style={{ marginLeft: 6 }}>
               <i style={{ width: 8, height: 8, borderRadius: 2, background: 'rgb(var(--accent-rgb))', display: 'inline-block' }} /> 输入 tok
               <i style={{ width: 8, height: 8, borderRadius: 2, background: 'var(--seg-skills)', display: 'inline-block', marginLeft: 6 }} /> 输出 tok
@@ -1555,7 +1562,7 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
           <div className="row-between" style={{ marginBottom: 8 }}>
             <div className="row gap-6">
               <Layers size={14} className="t-accent" />
-              <span style={{ fontWeight: 700, fontSize: '0.98rem' }}>12 周活动热力图</span>
+              <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>12 周活动热力图</span>
             </div>
             <span className="tiny t-muted">每日 Token 消耗（1:1 格阵）</span>
           </div>
@@ -1566,7 +1573,7 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
           <div className="row-between" style={{ marginBottom: 0 }}>
             <div className="row gap-6">
               <Wrench size={15} className="t-accent" />
-              <span style={{ fontWeight: 700, fontSize: '0.98rem' }}>上下文压缩事件</span>
+              <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>上下文压缩事件</span>
             </div>
             <span className="tiny t-muted">{trend.compact_events.length} 次</span>
           </div>
@@ -1659,7 +1666,7 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
         <div className="row-between" style={{ marginBottom: 8 }}>
           <div className="row gap-6">
             <Wallet size={14} className="t-accent" />
-            <span style={{ fontWeight: 700, fontSize: '0.98rem' }}>会话消耗排行</span>
+            <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>会话消耗排行</span>
           </div>
           <span className="tiny t-muted">近 30 天 · 共 {trend.top_sessions.length} 个会话</span>
         </div>
@@ -1788,9 +1795,9 @@ export function DashboardWindow() {
         >
           <div className="row gap-8" style={{ flex: 'none' }}>
             <PetAvatar mood={pet.mood} eyes={pet.mood === 'sleep' ? 'closed' : 'open'} size={26} />
-            <span style={{ fontWeight: 700, fontSize: '1rem', letterSpacing: '-0.01em' }}>dounai Powertools</span>
-            <span className="mono-pill" style={{ height: 18, fontSize: '0.66rem' }}>v{snapshot.version}</span>
-            <span className="chip chip-jade" style={{ height: 18, fontSize: '0.66rem' }}>
+            <span style={{ fontWeight: 700, fontSize: '1.1rem', letterSpacing: '-0.01em' }}>dounai Powertools</span>
+            <span className="mono-pill" style={{ height: 19, fontSize: '0.72rem' }}>v{snapshot.version}</span>
+            <span className="chip chip-jade" style={{ height: 19, fontSize: '0.72rem' }}>
               <i style={{ width: 5, height: 5, borderRadius: 3, background: 'rgb(var(--jade-rgb))', display: 'inline-block' }} /> 本地 · 不上传
             </span>
           </div>
@@ -1800,7 +1807,7 @@ export function DashboardWindow() {
             <Timer size={13} className="t-muted" style={{ flex: 'none' }} />
             <select
               className="select"
-              style={{ height: 30, fontSize: '0.8rem', maxWidth: 300, minWidth: 180 }}
+              style={{ height: 32, fontSize: '0.9rem', maxWidth: 300, minWidth: 180 }}
               value={selectedId ?? ''}
               onChange={(e) => setDashSession(e.target.value || null)}
               aria-label="选择会话"
@@ -1815,7 +1822,7 @@ export function DashboardWindow() {
                 <option value={selectedId}>{(snapshot.session.title || sessionLabel(snapshot.session)).slice(0, 34)}</option>
               )}
             </select>
-            <span className={`chip ${src.cls}`} style={{ height: 18, fontSize: '0.66rem', flex: 'none' }}>{src.text}</span>
+            <span className={`chip ${src.cls}`} style={{ height: 19, fontSize: '0.72rem', flex: 'none' }}>{src.text}</span>
           </div>
 
           <div className="grow" />
@@ -1824,14 +1831,14 @@ export function DashboardWindow() {
             <span className="mono tiny" style={{ color: 'rgb(var(--secondary-rgb))', fontWeight: 600 }} title={`今日估算消耗 ≈ ${money(snapshot.cost.today_cny, snapshot.pricing)}`}>
               今日 {fmtPoints(pointsOf(snapshot.cost.today_cny, ptsRate))} 点
             </span>
-            <button type="button" className="btn" style={{ height: 28, fontSize: '0.76rem', padding: '0 8px' }} onClick={() => void refresh()} title="重新读取本机会话">
-              <RefreshCw size={12} /> 刷新
+            <button type="button" className="btn" style={{ height: 30, fontSize: '0.86rem', padding: '0 9px' }} onClick={() => void refresh()} title="重新读取本机会话">
+              <RefreshCw size={13} /> 刷新
             </button>
-            <button type="button" className="btn" style={{ height: 28, fontSize: '0.76rem', padding: '0 8px' }} onClick={() => void updateSettings({ theme: nextTheme })} title={`切换主题（当前：${themeLabel[snapshot.settings.theme] || snapshot.settings.theme}）`}>
-              <Palette size={12} /> {themeLabel[snapshot.settings.theme] || snapshot.settings.theme}
+            <button type="button" className="btn" style={{ height: 30, fontSize: '0.86rem', padding: '0 9px' }} onClick={() => void updateSettings({ theme: nextTheme })} title={`切换主题（当前：${themeLabel[snapshot.settings.theme] || snapshot.settings.theme}）`}>
+              <Palette size={13} /> {themeLabel[snapshot.settings.theme] || snapshot.settings.theme}
             </button>
-            <button type="button" className="btn btn-primary" style={{ height: 28, fontSize: '0.76rem', padding: '0 9px' }} onClick={() => void setWindowMode('panel')} title="回到 420×640 悬浮面板">
-              <ExternalLink size={12} /> 打开面板
+            <button type="button" className="btn btn-primary" style={{ height: 30, fontSize: '0.86rem', padding: '0 10px' }} onClick={() => void setWindowMode('panel')} title="回到 420×640 悬浮面板">
+              <ExternalLink size={13} /> 打开面板
             </button>
           </div>
         </header>
@@ -1840,7 +1847,7 @@ export function DashboardWindow() {
           {/* 左侧栏 */}
           <aside
             style={{
-              width: 212,
+              width: 240,
               flex: 'none',
               display: 'flex',
               flexDirection: 'column',
@@ -1858,10 +1865,10 @@ export function DashboardWindow() {
                 const badge = n.key === 'anomalies' ? snapshot.anomalies.length : n.key === 'sessions' ? snapshot.sessions.length : null;
                 return (
                   <button key={n.key} type="button" className="nav-item" data-active={active} onClick={() => setDashView(n.key)}>
-                    <Icon size={14} />
+                    <Icon size={15} />
                     <span className="grow" style={{ textAlign: 'left' }}>{n.label}</span>
                     {badge !== null && badge > 0 && (
-                      <span className="chip" style={{ height: 17, fontSize: '0.64rem', padding: '0 5px' }}>{badge}</span>
+                      <span className="chip" style={{ height: 19, fontSize: '0.84rem', padding: '0 6px' }}>{badge}</span>
                     )}
                   </button>
                 );
@@ -1898,7 +1905,7 @@ export function DashboardWindow() {
                       />
                       <span className="grow" style={{ minWidth: 0, textAlign: 'left' }}>
                         <span className="row gap-4" style={{ minWidth: 0 }}>
-                          <span className="truncate" style={{ fontSize: '0.78rem', fontWeight: active ? 700 : 500 }}>
+                          <span className="truncate" style={{ fontSize: '0.94rem', fontWeight: active ? 700 : 500 }}>
                             {sessionLabel(s)}
                           </span>
                           {pinned && <Pin size={9} className="t-accent" style={{ flex: 'none' }} />}
@@ -1933,7 +1940,7 @@ export function DashboardWindow() {
               <>
                 <div className="row-between" style={{ marginBottom: 10 }}>
                   <div className="row gap-8" style={{ minWidth: 0 }}>
-                    <h2 style={{ margin: 0, fontSize: '1.14rem', fontWeight: 700, letterSpacing: '-0.01em' }} className="truncate">
+                    <h2 style={{ margin: 0, fontSize: '1.22rem', fontWeight: 700, letterSpacing: '-0.01em' }} className="truncate">
                       {cur?.title || snapshot.session?.title || '总览'}
                     </h2>
                     <span className="tiny t-muted mono">{selectedId}</span>
@@ -1951,7 +1958,7 @@ export function DashboardWindow() {
             {dashView === 'settings' && (
               <div style={{ maxWidth: 980 }}>
                 <div className="row gap-8" style={{ marginBottom: 10 }}>
-                  <h2 style={{ margin: 0, fontSize: '1.14rem', fontWeight: 700, letterSpacing: '-0.01em' }}>价目与设置</h2>
+                  <h2 style={{ margin: 0, fontSize: '1.22rem', fontWeight: 700, letterSpacing: '-0.01em' }}>价目与设置</h2>
                   <span className="tiny t-muted">搜索实时过滤所有设置项 · 修改即时生效并保存在本机</span>
                 </div>
                 <SettingsSearch snapshot={snapshot} wide />
