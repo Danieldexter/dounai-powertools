@@ -33,7 +33,10 @@ import {
   LoaderCircle,
   FolderOpen,
   Zap,
+  Minus,
+  X,
 } from 'lucide-react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { ReactNode } from 'react';
 import type { AgentInfo, AgentSummary, ContextAuditReport, MdExportOptions, RangeKey, SearchHit, SnapshotPayload, ThemeName, TurnRow } from '../types';
 import type { DashView } from '../store/usePowertoolsStore';
@@ -1793,8 +1796,8 @@ export function DashboardWindow() {
 
   if (!snapshot) {
     return (
-      <div className="stage" style={{ width: '100vw', height: '100vh', padding: 14, boxSizing: 'border-box' }}>
-        <div className="glass-shell" style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10 }}>
+      <div className={isTauri ? undefined : 'stage'} style={{ width: '100vw', height: '100vh', padding: isTauri ? 0 : 14, boxSizing: 'border-box' }}>
+        <div className="glass-shell" style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, borderRadius: 20 }}>
           {error ? (
             <>
               <CircleAlert size={24} className="t-coral" />
@@ -1823,7 +1826,7 @@ export function DashboardWindow() {
   const ptsRate = snapshot.settings.points_per_cny > 0 ? snapshot.settings.points_per_cny : 100;
 
   return (
-    <div className="stage" style={{ width: '100vw', height: '100vh', padding: 12, boxSizing: 'border-box' }}>
+    <div className={isTauri ? undefined : 'stage'} style={{ width: '100vw', height: '100vh', padding: isTauri ? 0 : 12, boxSizing: 'border-box' }}>
       <div className="glass-shell" style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', borderRadius: 20 }}>
         {/* 顶栏 */}
         <header
@@ -1878,6 +1881,31 @@ export function DashboardWindow() {
             <button type="button" className="btn btn-primary" style={{ height: 30, fontSize: '0.86rem', padding: '0 10px' }} onClick={() => void setWindowMode('panel')} title="回到 420×640 悬浮面板">
               <ExternalLink size={13} /> 打开面板
             </button>
+            {isTauri && (
+              <>
+                <span style={{ width: 1, height: 20, background: 'rgb(var(--ink-rgb) / 0.12)', margin: '0 2px' }} />
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ height: 30, width: 32, padding: 0, justifyContent: 'center' }}
+                  onClick={() => void getCurrentWindow().minimize()}
+                  title="最小化到任务栏"
+                  aria-label="最小化"
+                >
+                  <Minus size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ height: 30, width: 32, padding: 0, justifyContent: 'center' }}
+                  onClick={() => void getCurrentWindow().close()}
+                  title="关闭到系统托盘（后台继续监控）"
+                  aria-label="关闭到系统托盘"
+                >
+                  <X size={14} />
+                </button>
+              </>
+            )}
           </div>
         </header>
 
