@@ -1,0 +1,20 @@
+# 运行期本地数据（只留在本机，不入库）
+history.db
+history.db-*
+panel_state.json
+panel_ctx_cache.json
+panel_models_cache.json
+panel_alerts.json
+panel.pid
+panel_show.flag
+panel.log
+panel_debug.log
+pet_show.flag
+widget_state.json
+widget.pid
+exports/
+logs/
+
+# Python
+__pycache__/
+*.pyc
