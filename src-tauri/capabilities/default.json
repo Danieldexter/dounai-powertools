@@ -1,0 +1,15 @@
+{
+  "identifier": "default",
+  "description": "dounai Powertools 桌面端默认能力：窗口拖动/置顶、事件、全局热键、通知、开机自启",
+  "windows": ["panel", "dashboard", "pill", "pet", "dock"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-set-always-on-top",
+    "core:window:allow-set-ignore-cursor-events",
+    "core:event:default",
+    "global-shortcut:default",
+    "notification:default",
+    "autostart:default"
+  ]
+}

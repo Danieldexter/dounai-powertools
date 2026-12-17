@@ -1,0 +1,200 @@
+/* =============================================================================
+   Optic Frost v2 — 三套主题 RGB 三元组 Token（与 proposal §3.2 完全一致）
+   硬规矩：颜色全部用 rgb(var(--x-rgb) / alpha)；禁止 rgb(Hex / alpha)。
+   ============================================================================= */
+
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  src: url("/fonts/PlusJakartaSans-var.woff2") format("woff2");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("/fonts/IBMPlexMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root,
+[data-theme="warm"] {
+  color-scheme: light;
+  --surface-rgb: 251 247 241; /* #FBF7F1 暖瓷底衬 */
+  --card-rgb: 255 253 250; /* #FFFDFA 嵌套玻璃卡 */
+  --ink-rgb: 38 30 24; /* #261E18 主文字 (>= 10:1) */
+  --secondary-rgb: 84 71 61; /* #54473D 次主文字 */
+  --muted-rgb: 122 106 94; /* #7A6A5E 辅助标签 */
+  --accent-rgb: 196 106 27; /* #C46A1B 焦糖琥珀 */
+  --jade-rgb: 15 139 125; /* #0F8B7D 松石青玉 */
+  --amber-rgb: 217 119 6; /* #D97706 警戒琥珀 */
+  --coral-rgb: 209 67 52; /* #D14334 暖陶珊瑚 */
+  --rim-top: rgba(255, 255, 255, 0.9);
+  --rim-edge: rgba(180, 156, 130, 0.34);
+  --seg-sys: #5d534b;
+  --seg-tools: #9a6b4c;
+  --seg-skills: #0f8b7d;
+  --seg-msg: #d47a2a;
+  /* Win11 Acrylic Tint: (251, 247, 241, 185) */
+  --acrylic-r: 251;
+  --acrylic-g: 247;
+  --acrylic-b: 241;
+
+  /* 派生（非颜色语义辅助） */
+  --shadow-rgb: 104 72 36;
+  --stage-rgb: 231 221 207;
+  --stage-rgb-2: 214 196 170;
+  --on-accent-rgb: 255 252 247;
+  --sheen: 0.62;
+  --card-sheen: 0.55;
+  --noise-opacity: 0.022;
+  --track-rgb: 38 30 24;
+  --ink-soft: 84 71 61;
+}
+
+[data-theme="porcelain"] {
+  color-scheme: light;
+  --surface-rgb: 244 247 252; /* #F4F7FC 冰瓷底衬 */
+  --card-rgb: 255 255 255; /* #FFFFFF 嵌套玻璃卡 */
+  --ink-rgb: 19 28 43; /* #131C2B 主文字 */
+  --secondary-rgb: 51 65 85; /* #334155 次主文字 */
+  --muted-rgb: 90 107 130; /* #5A6B82 辅助标签 */
+  --accent-rgb: 37 99 235; /* #2563EB 矿石钴蓝 */
+  --jade-rgb: 13 148 136; /* #0D9488 青玉 */
+  --amber-rgb: 217 119 6; /* #D97706 琥珀 */
+  --coral-rgb: 220 38 38; /* #DC2626 珊瑚红 */
+  --rim-top: rgba(255, 255, 255, 0.88);
+  --rim-edge: rgba(182, 198, 222, 0.45);
+  --seg-sys: #475569;
+  --seg-tools: #6366f1;
+  --seg-skills: #0d9488;
+  --seg-msg: #2563eb;
+  /* Win11 Acrylic Tint: (244, 247, 252, 185) */
+  --acrylic-r: 244;
+  --acrylic-g: 247;
+  --acrylic-b: 252;
+
+  --shadow-rgb: 40 70 130;
+  --stage-rgb: 223 231 244;
+  --stage-rgb-2: 190 208 236;
+  --on-accent-rgb: 255 255 255;
+  --sheen: 0.7;
+  --card-sheen: 0.6;
+  --noise-opacity: 0.02;
+  --track-rgb: 19 28 43;
+  --ink-soft: 51 65 85;
+}
+
+[data-theme="obsidian"] {
+  color-scheme: dark;
+  --surface-rgb: 16 22 34; /* #101622 暗曜底衬 */
+  --card-rgb: 26 35 53; /* #1A2335 嵌套玻璃卡 */
+  --ink-rgb: 238 243 250; /* #EEF3FA 主文字 */
+  --secondary-rgb: 196 208 226; /* #C4D0E2 次主文字 */
+  --muted-rgb: 146 164 191; /* #92A4BF 辅助标签 */
+  --accent-rgb: 96 165 250; /* #60A5FA 棱镜冰蓝 */
+  --jade-rgb: 45 212 191; /* #2DD4BF 薄荷青玉 */
+  --amber-rgb: 251 191 36; /* #FBBF24 暖琥珀 */
+  --coral-rgb: 248 113 113; /* #F87171 信号珊瑚 */
+  --rim-top: rgba(255, 255, 255, 0.16);
+  --rim-edge: rgba(148, 163, 184, 0.2);
+  --seg-sys: #94a3b8;
+  --seg-tools: #818cf8;
+  --seg-skills: #2dd4bf;
+  --seg-msg: #60a5fa;
+  /* Win11 Acrylic Tint: (16, 22, 34, 195) */
+  --acrylic-r: 16;
+  --acrylic-g: 22;
+  --acrylic-b: 34;
+
+  --shadow-rgb: 0 0 0;
+  --stage-rgb: 5 9 17;
+  --stage-rgb-2: 14 24 44;
+  --on-accent-rgb: 8 14 26;
+  --sheen: 0.12;
+  --card-sheen: 0.07;
+  --noise-opacity: 0.045;
+  --track-rgb: 148 163 184;
+  --ink-soft: 196 208 226;
+}
+
+:root {
+  --font-sans: "Plus Jakarta Sans", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
+
+html {
+  font-size: 13px;
+}
+html[data-density="compact"] {
+  font-size: 12px;
+}
+
+* {
+  box-sizing: border-box;
+}
+html,
+body,
+#root {
+  height: 100%;
+}
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 1rem;
+  line-height: 1.45;
+  color: rgb(var(--ink-rgb));
+  background: transparent;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  overflow: hidden;
+}
+input,
+textarea,
+select,
+button {
+  font: inherit;
+  color: inherit;
+}
+input,
+textarea {
+  user-select: text;
+}
+button {
+  cursor: pointer;
+}
+.mono {
+  font-family: var(--font-mono);
+  font-feature-settings: "zero" 0;
+  letter-spacing: -0.01em;
+}
+::selection {
+  background: rgb(var(--accent-rgb) / 0.25);
+}
+
+/* 滚动条随主题 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(var(--muted-rgb) / 0.35) transparent;
+}
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgb(var(--muted-rgb) / 0.35);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+:focus-visible {
+  outline: 2px solid rgb(var(--accent-rgb) / 0.7);
+  outline-offset: 1px;
+  border-radius: 6px;
+}

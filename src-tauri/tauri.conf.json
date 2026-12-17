@@ -1,0 +1,107 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "dounai-powertools",
+  "version": "2.0.0",
+  "identifier": "com.dounai.powertools",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "macOSPrivateApi": true,
+    "windows": [
+      {
+        "label": "panel",
+        "title": "dounai Powertools",
+        "url": "index.html#/panel",
+        "width": 420,
+        "height": 640,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "visible": true,
+        "skipTaskbar": false
+      },
+      {
+        "label": "dashboard",
+        "title": "dounai Powertools · 分析台",
+        "url": "index.html#/dashboard",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 1000,
+        "minHeight": 660,
+        "resizable": true,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "center": true,
+        "visible": false,
+        "skipTaskbar": false
+      },
+      {
+        "label": "pill",
+        "title": "dounai Pill",
+        "url": "index.html#/pill",
+        "width": 340,
+        "height": 52,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "visible": false,
+        "skipTaskbar": true
+      },
+      {
+        "label": "pet",
+        "title": "dounai Pet",
+        "url": "index.html#/pet",
+        "width": 150,
+        "height": 200,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "visible": false,
+        "skipTaskbar": true
+      },
+      {
+        "label": "dock",
+        "title": "dounai Dock",
+        "url": "index.html#/dock",
+        "width": 8,
+        "height": 86,
+        "minWidth": 8,
+        "minHeight": 86,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "visible": false,
+        "skipTaskbar": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "shortDescription": "豆包工作本地用量 / 上下文监控",
+    "longDescription": "dounai Powertools v2 — 豆包工作本地用量、上下文与预算监控桌面端（只读本地数据，不抓包不注入）"
+  }
+}

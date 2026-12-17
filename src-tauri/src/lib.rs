@@ -1,0 +1,132 @@
+//! dounai Powertools v2 — Tauri v2 桌面壳入口。
+//!
+//! 负责：单实例、托盘、多窗口形态（panel / dashboard / pill / pet / dock）、动态材质（Windows Acrylic / macOS Vibrancy）、
+//! 文件监听 + 后台定时快照推送、全局热键、runtime 命令消费，以及 `commands` 中的 IPC 命令。
+//! 业务逻辑全部在 `dounai-core` 中（纯 Rust、可独立测试）。
+
+pub mod commands;
+pub mod desktop;
+
+use dounai_core::engine::CoreEngine;
+use dounai_core::paths::AppPaths;
+use dounai_core::runtime;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use tauri::Manager;
+
+/// 全局应用状态：所有 IPC 命令、托盘、热键、后台线程共享同一个 CoreEngine。
+pub struct AppState {
+    pub engine: Arc<Mutex<CoreEngine>>,
+    pub runtime_dir: PathBuf,
+    pub dirty: Arc<AtomicBool>,
+    /// 文件监听 watcher（必须保活；进程退出时随状态释放）
+    pub watcher: Mutex<Option<notify::RecommendedWatcher>>,
+}
+
+/// 设置里切换开机自启时调用 autostart 插件（失败仅记录日志，不影响保存设置）。
+pub fn apply_autostart(app: &tauri::AppHandle, enable: bool) {
+    use tauri_plugin_autostart::ManagerExt;
+    let launcher = app.autolaunch();
+    let res = if enable {
+        launcher.enable()
+    } else {
+        launcher.disable()
+    };
+    if let Err(e) = res {
+        eprintln!("[autostart] 切换开机自启失败: {e}");
+    }
+}
+
+pub fn run() -> Result<(), String> {
+    let paths = AppPaths::discover();
+    if let Err(e) = paths.ensure_dirs() {
+        eprintln!("[paths] 创建数据目录失败: {e}");
+    }
+    let runtime_dir = paths.runtime_dir.clone();
+    let sessions_dir = paths.sessions_dir.clone();
+    let chat_idb_dir = paths.chat_idb_dir.clone();
+    let prefs_file = paths.prefs_file.clone();
+
+    let engine = CoreEngine::open(paths)?;
+    let engine = Arc::new(Mutex::new(engine));
+    let dirty = Arc::new(AtomicBool::new(false));
+
+    let app = tauri::Builder::default()
+        // 单实例：二次启动时唤起已有实例的主面板
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            let _ = desktop::windows::set_mode(app, "panel");
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .manage(AppState {
+            engine: engine.clone(),
+            runtime_dir: runtime_dir.clone(),
+            dirty: dirty.clone(),
+            watcher: Mutex::new(None),
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_snapshot,
+            commands::refresh_snapshot,
+            commands::get_agent_detail,
+            commands::search_history,
+            commands::get_subagents,
+            commands::get_context_audit,
+            commands::simulate_model_costs,
+            commands::export_session_markdown,
+            commands::export_config_bundle,
+            commands::import_config_bundle,
+            commands::export_report,
+            commands::save_settings,
+            commands::save_pricing,
+            commands::set_window_mode,
+            commands::set_always_on_top,
+        ])
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            runtime::write_pid(&runtime_dir);
+            // 托盘
+            if let Err(e) = desktop::tray::setup(&handle) {
+                eprintln!("[tray] 初始化失败: {e}");
+            }
+            // 监听本机豆包数据文件（会话目录 / chat_idb / Preferences）
+            let watcher = desktop::watcher::start(vec![sessions_dir, chat_idb_dir, prefs_file], dirty.clone());
+            if let Some(state) = handle.try_state::<AppState>() {
+                if let Ok(mut slot) = state.watcher.lock() {
+                    *slot = watcher;
+                }
+            }
+            // 全局热键 Alt+Shift+P / Alt+Shift+W
+            desktop::hotkeys::register(&handle);
+            // 初始材质（warm 主题 + Acrylic；真实主题会在首轮快照后按设置重新应用）
+            desktop::vibrancy::apply_theme(&handle, "warm", true);
+            // 主面板贴屏幕右侧偏上（不遮挡豆包对话输入区）
+            let _ = desktop::windows::set_mode(&handle, "panel");
+            // 后台线程：runtime 命令、监听脏标记、定时刷新快照并 emit dounai://snapshot
+            desktop::spawn_background(handle.clone());
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // 关闭窗口仅隐藏（托盘常驻）；退出请用托盘菜单
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .build(tauri::generate_context!())
+        .map_err(|e| format!("构建 Tauri 应用失败: {e}"))?;
+
+    app.run(move |app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            if let Some(state) = app_handle.try_state::<AppState>() {
+                runtime::clear_pid(&state.runtime_dir);
+            }
+        }
+    });
+
+    Ok(())
+}

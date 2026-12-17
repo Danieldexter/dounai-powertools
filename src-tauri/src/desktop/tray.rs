@@ -1,0 +1,75 @@
+//! 系统托盘：左键切换主面板；菜单可打开面板 / 分析台、切换桌宠 / 胶囊 / 光刃形态、退出。
+//! 托盘 tooltip 由后台线程按最新快照更新。
+
+use crate::desktop::windows;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::AppHandle;
+use tauri_plugin_notification::NotificationExt;
+
+pub fn setup(app: &AppHandle) -> tauri::Result<()> {
+    let open_panel = MenuItem::with_id(app, "open_panel", "打开主面板", true, None::<&str>)?;
+    let open_dash = MenuItem::with_id(app, "open_dashboard", "打开宽屏分析台", true, None::<&str>)?;
+    let pet = MenuItem::with_id(app, "mode_pet", "桌宠形态", true, None::<&str>)?;
+    let pill = MenuItem::with_id(app, "mode_pill", "胶囊形态", true, None::<&str>)?;
+    let dock = MenuItem::with_id(app, "mode_dock", "边缘光刃", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, "quit", "退出 dounai Powertools", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open_panel, &open_dash, &pet, &pill, &dock, &sep, &quit])?;
+
+    let mut builder = TrayIconBuilder::with_id("main")
+        .menu(&menu)
+        .tooltip("dounai Powertools")
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open_panel" => {
+                let _ = windows::set_mode(app, "panel");
+            }
+            "open_dashboard" => {
+                let _ = windows::set_mode(app, "dashboard");
+            }
+            "mode_pet" => {
+                let _ = windows::set_mode(app, "pet");
+            }
+            "mode_pill" => {
+                let _ = windows::set_mode(app, "pill");
+            }
+            "mode_dock" => {
+                let _ = windows::set_mode(app, "dock");
+            }
+            "quit" => {
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                #[cfg(target_os = "macos")]
+                let _ = app;
+                windows::toggle_panel(app);
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app)?;
+    Ok(())
+}
+
+pub fn set_tooltip(app: &AppHandle, text: &str) {
+    if let Some(tray) = app.tray_by_id("main") {
+        let _ = tray.set_tooltip(Some(text));
+    }
+}
+
+/// 预算超限 / 死循环告警系统通知（失败静默：Linux 无通知守护进程时不影响主流程）
+pub fn notify(app: &AppHandle, title: &str, body: &str) {
+    let _ = app.notification().builder().title(title).body(body).show();
+}

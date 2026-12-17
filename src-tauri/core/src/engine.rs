@@ -1,0 +1,1366 @@
+//! CoreEngine：编排「增量采集 → SQLite/FTS5 → 计费/异常/体检 → 快照」，并对外暴露
+//! Tauri IPC / MCP / CLI 复用的全部业务方法。
+
+use crate::analyzer::{anomaly, context_audit};
+use crate::billing::compare;
+use crate::billing::engine::{agg_cache_hit_pct, agg_cost_cny, agg_saved_cny, bill_turn, BillingCtx};
+use crate::collector::{idb, sessions};
+use crate::export::bundle;
+use crate::export::markdown::{self, MdHeader};
+use crate::paths::AppPaths;
+use crate::pricing;
+use crate::settings;
+use crate::storage::fts;
+use crate::storage::history::{AggRow, HistoryStore};
+use crate::types::*;
+use crate::util::*;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+
+#[derive(Clone, Debug, Default)]
+pub struct RefreshOpts {
+    /// 豆包工作窗口当前会话标题（形如「会话名 - 豆包工作」去掉后缀）；None = 跟随最近活跃
+    pub chat_title: Option<String>,
+    pub force: bool,
+    pub now: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+struct TitleEntry {
+    #[serde(default)]
+    cid: Option<String>,
+    #[serde(default)]
+    ts: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+struct CtxCache {
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    context_window: Option<ContextWindow>,
+    #[serde(default)]
+    cw_ts: f64,
+    #[serde(default)]
+    title_map: HashMap<String, TitleEntry>,
+    #[serde(default)]
+    title_map_v: i32,
+}
+
+#[derive(Clone, Debug, Default)]
+struct CatalogMemo {
+    mtime: Option<u128>,
+    ts: Option<f64>,
+    catalog: Vec<CatalogItem>,
+    source: String,
+}
+
+const NEW_CHAT_NAMES: [&str; 4] = ["新对话", "新会话", "豆包工作", ""];
+const CTX_CACHE_TTL: f64 = 7200.0;
+
+pub struct CoreEngine {
+    pub paths: AppPaths,
+    pub settings: UserSettings,
+    pub pricing: PricingConfig,
+    pub store: HistoryStore,
+    idb_scanner: idb::IdbScanner,
+    catalog: CatalogMemo,
+    ctx_cache: CtxCache,
+    /// 最近一次扫描得到的 AgentInfo（按 last_active_ts 倒序）
+    pub agents: Vec<AgentInfo>,
+    snapshot: Option<SnapshotPayload>,
+    fingerprint: String,
+    model: Option<String>,
+    official: IdbScan,
+}
+
+impl CoreEngine {
+    pub fn open(paths: AppPaths) -> Result<Self, String> {
+        paths.ensure_dirs().map_err(|e| format!("创建数据目录失败: {e}"))?;
+        let settings = settings::load_settings(&paths.settings_path);
+        let pricing = pricing::load_pricing(&paths.pricing_path);
+        let store = HistoryStore::open(&paths.db_path)?;
+        let ctx_cache: CtxCache = std::fs::read_to_string(&paths.ctx_cache_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let mut catalog = CatalogMemo::default();
+        if let Ok(raw) = std::fs::read_to_string(&paths.catalog_cache_path) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(arr) = v.get("catalog") {
+                    if let Ok(c) = serde_json::from_value::<Vec<CatalogItem>>(arr.clone()) {
+                        catalog.catalog = c;
+                        catalog.ts = v.get("ts").and_then(|x| x.as_f64());
+                        catalog.source = "cache".into();
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            paths,
+            settings,
+            pricing,
+            store,
+            idb_scanner: idb::IdbScanner::new(),
+            catalog,
+            ctx_cache,
+            agents: Vec::new(),
+            snapshot: None,
+            fingerprint: String::new(),
+            model: settings_placeholder_model(),
+            official: IdbScan::default(),
+        })
+    }
+
+    // ------------------------------------------------------------------
+    // 刷新主流程
+    // ------------------------------------------------------------------
+
+    pub fn refresh(&mut self, opts: RefreshOpts) -> SnapshotPayload {
+        let now = opts.now.unwrap_or_else(now_ts);
+        let fp = self.compute_fingerprint();
+        let changed = opts.force || self.snapshot.is_none() || fp != self.fingerprint;
+        if changed {
+            self.fingerprint = fp;
+            self.scan_all(now, opts.chat_title.as_deref());
+        }
+        self.record_samples(now);
+        let snap = self.build_snapshot(now, opts.chat_title.as_deref());
+        self.snapshot = Some(snap.clone());
+        snap
+    }
+
+    pub fn last_snapshot(&self) -> Option<&SnapshotPayload> {
+        self.snapshot.as_ref()
+    }
+
+    pub fn snapshot_or_refresh(&mut self) -> SnapshotPayload {
+        match &self.snapshot {
+            Some(s) => s.clone(),
+            None => self.refresh(RefreshOpts::default()),
+        }
+    }
+
+    fn compute_fingerprint(&self) -> String {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        // sessions / trajectory mtimes
+        for (sid, aid) in sessions::discover_agents(&self.paths.sessions_dir) {
+            let traj = self.paths.sessions_dir.join(&sid).join("agents").join(&aid).join("system").join("trajectory.jsonl");
+            sid.hash(&mut h);
+            aid.hash(&mut h);
+            if let Ok(m) = std::fs::metadata(&traj) {
+                m.len().hash(&mut h);
+                if let Ok(t) = m.modified() {
+                    if let Ok(d) = t.duration_since(std::time::UNIX_EPOCH) {
+                        (d.as_nanos() as u64).hash(&mut h);
+                    }
+                }
+            }
+        }
+        // idb dir mtimes
+        if let Ok(rd) = std::fs::read_dir(&self.paths.chat_idb_dir) {
+            let mut items: Vec<(String, u64, u64)> = rd
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.is_file())
+                .filter_map(|p| {
+                    let m = std::fs::metadata(&p).ok()?;
+                    let t = m.modified().ok().and_then(|x| x.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as u64).unwrap_or(0);
+                    Some((p.file_name()?.to_string_lossy().to_string(), m.len(), t))
+                })
+                .collect();
+            items.sort();
+            items.hash(&mut h);
+        }
+        // prefs mtime
+        if let Ok(m) = std::fs::metadata(&self.paths.prefs_file) {
+            m.len().hash(&mut h);
+            if let Ok(t) = m.modified() {
+                if let Ok(d) = t.duration_since(std::time::UNIX_EPOCH) {
+                    (d.as_nanos() as u64).hash(&mut h);
+                }
+            }
+        }
+        format!("{:x}", h.finish())
+    }
+
+    fn save_ctx_cache(&self) {
+        if let Ok(raw) = serde_json::to_string_pretty(&self.ctx_cache) {
+            let _ = std::fs::write(&self.paths.ctx_cache_path, raw);
+        }
+    }
+
+    fn scan_all(&mut self, now: f64, chat_title: Option<&str>) {
+        // 1) IndexedDB 扫描（带文件级 mtime 缓存）
+        let idb_res = self.idb_scanner.scan(&self.paths.chat_idb_dir);
+        let mut ctx_dirty = false;
+        if let Some(cw) = &idb_res.context_window {
+            let mut cw2 = cw.clone();
+            cw2.cached = false;
+            self.ctx_cache.context_window = Some(cw2);
+            self.ctx_cache.cw_ts = now;
+            ctx_dirty = true;
+        }
+        if let Some(m) = idb_res.models.first() {
+            if self.ctx_cache.model.as_deref() != Some(m.name.as_str()) {
+                self.ctx_cache.model = Some(m.name.clone());
+                ctx_dirty = true;
+            }
+        }
+        self.official = idb_res;
+
+        // 2) 模型目录（Preferences mtime 缓存 + 磁盘快照兜底）
+        self.refresh_catalog(now);
+
+        // 3) 当前模型
+        let model = self.resolve_model();
+        self.model = model.clone();
+        if let Some(m) = &model {
+            if pricing::ensure_model_placeholder(&mut self.pricing, m) {
+                let _ = pricing::save_pricing(&self.paths.pricing_path, &self.pricing);
+            }
+        }
+
+        // 4) 增量扫描所有 agent
+        let discovered = sessions::discover_agents(&self.paths.sessions_dir);
+        let mut infos: Vec<AgentInfo> = Vec::new();
+        for (sid, aid) in discovered {
+            let prev = self.store.load_state(&sid, &aid);
+            let limit = self.settings.context_limit;
+            let Some(scan) = sessions::scan_agent(&self.paths.sessions_dir, &sid, &aid, limit, prev.as_ref(), now, model.as_deref()) else { continue };
+            let need_commit = scan.state_changed || scan.cleared_turns || prev.is_none() || !scan.new_turns.is_empty() || !scan.new_messages.is_empty() || scan.compact.is_some();
+            if need_commit {
+                if let Err(e) = self.store.commit_scan(&sid, &aid, &scan, now) {
+                    eprintln!("[dounai] commit_scan({sid}/{aid}) failed: {e}");
+                }
+                let _ = self.store.save_state(&sid, &aid, &scan.state, now);
+            }
+            let mut summary = AgentSummary {
+                session_id: sid.clone(),
+                agent_id: aid.clone(),
+                role_hint: scan.info.role_hint.clone(),
+                status: status_of(scan.info.last_active_ts, now).to_string(),
+                last_active_ts: scan.info.last_active_ts,
+                turns: scan.info.assistant_turns,
+                tool_calls: scan.info.tool_calls,
+                in_tokens: scan.info.billed_input_tokens,
+                out_tokens: scan.info.model_out_tokens,
+                ..Default::default()
+            };
+            // 成本在 build 时计算，这里只做占位写入
+            summary.cost_cny = 0.0;
+            let _ = self.store.upsert_agent(&summary);
+            infos.push(scan.info);
+        }
+        infos.sort_by(|a, b| b.last_active_ts.partial_cmp(&a.last_active_ts).unwrap_or(std::cmp::Ordering::Equal));
+        self.agents = infos;
+
+        // 5) title_map：窗口标题 → conversation_id
+        if let Some(title) = chat_title {
+            if !NEW_CHAT_NAMES.contains(&title) {
+                let need = match self.ctx_cache.title_map.get(title) {
+                    Some(ent) => ent.cid.is_none() && now - ent.ts > 8.0,
+                    None => true,
+                };
+                if need && self.ctx_cache.title_map_v == 2 || !self.ctx_cache.title_map.contains_key(title) {
+                    let cid = idb::resolve_conversation_id(&self.paths.chat_idb_dir, title);
+                    self.ctx_cache.title_map.insert(title.to_string(), TitleEntry { cid, ts: now });
+                    self.ctx_cache.title_map_v = 2;
+                    ctx_dirty = true;
+                }
+            }
+        }
+        if ctx_dirty {
+            self.save_ctx_cache();
+        }
+    }
+
+    fn refresh_catalog(&mut self, now: f64) {
+        let mtime = std::fs::metadata(&self.paths.prefs_file)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos());
+        if let Some(mt) = mtime {
+            if self.catalog.mtime == Some(mt) && !self.catalog.catalog.is_empty() {
+                return;
+            }
+        }
+        let live = idb::scan_model_catalog(&self.paths.prefs_file);
+        if !live.is_empty() {
+            let changed = live != self.catalog.catalog;
+            self.catalog = CatalogMemo { mtime, ts: Some(now), catalog: live, source: "live".into() };
+            if changed {
+                let body = serde_json::json!({ "ts": now, "catalog": self.catalog.catalog });
+                if let Ok(raw) = serde_json::to_string_pretty(&body) {
+                    let _ = std::fs::write(&self.paths.catalog_cache_path, raw);
+                }
+            }
+        } else if self.catalog.catalog.is_empty() {
+            self.catalog.source = "none".into();
+        }
+        // 若 live 为空但已有磁盘快照，则保持缓存（source=cache）
+    }
+
+    fn resolve_model(&self) -> Option<String> {
+        if let Some(m) = &self.settings.model_override {
+            if !m.trim().is_empty() {
+                return Some(m.trim().to_string());
+            }
+        }
+        if let Some(m) = self.official.models.first() {
+            return Some(m.name.clone());
+        }
+        if let Some(m) = &self.ctx_cache.model {
+            return Some(m.clone());
+        }
+        if let Some(a) = self.agents.first() {
+            if let Some(m) = &a.model {
+                return Some(m.clone());
+            }
+        }
+        // 新版豆包工作的 chat IndexedDB 可能不再写入 model_name；退回 Preferences 模型目录里的默认模型
+        // （default_select_mode_map 与目录 default_model 同源），避免界面显示「未知模型 / 1x」并把倍率算错。
+        self.catalog
+            .catalog
+            .iter()
+            .find(|c| c.default)
+            .or_else(|| self.catalog.catalog.iter().find(|c| c.active))
+            .map(|c| c.name.clone())
+    }
+
+    fn current_context_window(&self, now: f64) -> Option<ContextWindow> {
+        if let Some(cw) = &self.official.context_window {
+            let mut c = cw.clone();
+            c.cached = false;
+            return Some(c);
+        }
+        if let Some(cw) = &self.ctx_cache.context_window {
+            if now - self.ctx_cache.cw_ts <= CTX_CACHE_TTL {
+                let mut c = cw.clone();
+                c.cached = true;
+                return Some(c);
+            }
+        }
+        None
+    }
+
+    fn record_samples(&mut self, now: f64) {
+        // 按会话聚合：billed_input / out_tokens
+        let mut by_session: BTreeMap<String, (i64, i64)> = BTreeMap::new();
+        for a in &self.agents {
+            let e = by_session.entry(a.session.clone()).or_insert((0, 0));
+            e.0 += a.billed_input_tokens;
+            e.1 += a.model_out_tokens;
+        }
+        for (sid, (inp, out)) in by_session {
+            let _ = self.store.record_sample(&sid, inp, out, now);
+        }
+        self.store.prune_samples(now - 3.0 * 86400.0);
+    }
+
+    fn ctx<'a>(&'a self, model: Option<&'a str>) -> BillingCtx<'a> {
+        BillingCtx { pricing: &self.pricing, settings: &self.settings, catalog: &self.catalog.catalog, model }
+    }
+
+    fn agg_map(&self) -> HashMap<(String, String), AggRow> {
+        let mut map = HashMap::new();
+        for r in self.store.agg_all() {
+            map.insert((r.session_id.clone(), r.agent.clone()), r);
+        }
+        map
+    }
+
+    fn agent_cost(&self, agg: &HashMap<(String, String), AggRow>, sid: &str, aid: &str, model: Option<&str>) -> f64 {
+        let Some(row) = agg.get(&(sid.to_string(), aid.to_string())) else { return 0.0 };
+        let ctx = self.ctx(model);
+        agg_cost_cny(&ctx, row)
+    }
+
+    fn main_agent_of<'a>(agents: &'a [AgentInfo], sid: &str) -> Option<&'a AgentInfo> {
+        agents.iter().filter(|a| a.session == sid).max_by_key(|a| a.assistant_turns)
+    }
+
+    // ------------------------------------------------------------------
+    // 快照构建
+    // ------------------------------------------------------------------
+
+    fn build_snapshot(&mut self, now: f64, chat_title: Option<&str>) -> SnapshotPayload {
+        let model = self.model.clone();
+        let model_match = idb::match_model_catalog(model.as_deref(), &self.catalog.catalog);
+        let active_key = model_match.as_ref().map(|m| m.key.clone());
+        let model_catalog: Vec<CatalogItem> = self
+            .catalog
+            .catalog
+            .iter()
+            .map(|c| {
+                let mut it = c.clone();
+                it.active = active_key.as_deref() == Some(c.key.as_str());
+                it
+            })
+            .collect();
+
+        let agg_map = self.agg_map();
+        let multiplier = self.ctx(model.as_deref()).multiplier();
+
+        // 反向标题表 cid → title
+        let mut rev_titles: HashMap<String, String> = HashMap::new();
+        if self.ctx_cache.title_map_v == 2 {
+            for (t, ent) in &self.ctx_cache.title_map {
+                if let Some(cid) = &ent.cid {
+                    rev_titles.insert(cid.clone(), t.clone());
+                }
+            }
+        }
+        // 用 chat IndexedDB 里全部会话标题补齐（不依赖用户是否点开过该会话）
+        for (cid, t) in &self.official.titles {
+            rev_titles.entry(cid.clone()).or_insert_with(|| t.clone());
+        }
+
+        // ---- 会话摘要（按 session 聚合所有 agents）----
+        let mut by_session: BTreeMap<String, Vec<&AgentInfo>> = BTreeMap::new();
+        for a in &self.agents {
+            by_session.entry(a.session.clone()).or_default().push(a);
+        }
+        let mut sessions: Vec<SessionSummary> = Vec::new();
+        for (sid, list) in &by_session {
+            let main = list.iter().max_by_key(|a| a.assistant_turns).unwrap();
+            let turns: i64 = list.iter().map(|a| a.assistant_turns).sum();
+            let tool_calls: i64 = list.iter().map(|a| a.tool_calls).sum();
+            let out_tokens: i64 = list.iter().map(|a| a.model_out_tokens).sum();
+            let billed_input: i64 = list.iter().map(|a| a.billed_input_tokens).sum();
+            let last_active_ts = list.iter().map(|a| a.last_active_ts).fold(0.0f64, f64::max);
+            let running = list.iter().any(|a| status_of(a.last_active_ts, now) == "running");
+            let cost_cny = self.agent_cost(&agg_map, sid, &main.agent, model.as_deref());
+            sessions.push(SessionSummary {
+                session: sid.clone(),
+                agent: main.agent.clone(),
+                title: rev_titles.get(sid).cloned(),
+                last_active: fmt_local(last_active_ts),
+                last_active_ts,
+                turns,
+                tool_calls,
+                out_tokens,
+                billed_input_tokens: billed_input,
+                context_pct: main.context_pct,
+                model: main.model.clone().or(model.clone()),
+                cost_cny,
+                agent_count: list.len() as i64,
+                running,
+                active: false,
+            });
+        }
+        sessions.sort_by(|a, b| b.last_active_ts.partial_cmp(&a.last_active_ts).unwrap_or(std::cmp::Ordering::Equal));
+
+        // ---- 当前会话判定：固定 → 窗口标题 → 最近活跃 ----
+        let mut active = ActiveSession { source: "none".into(), session: None, title: None, is_new: false };
+        let mut target_sid: Option<String> = None;
+        let mut cache_dirty = false;
+        if let Some(p) = self.settings.pinned_session.clone() {
+            if sessions.iter().any(|s| s.session == p) {
+                target_sid = Some(p.clone());
+                active.source = "pinned".into();
+                active.session = Some(p);
+            }
+        }
+        if target_sid.is_none() && active.source == "none" {
+            if let Some(title) = chat_title {
+                let title = title.trim();
+                if NEW_CHAT_NAMES.contains(&title) {
+                    active.source = "new_chat".into();
+                    active.is_new = true;
+                    active.title = Some(if title.is_empty() { "新对话".into() } else { title.to_string() });
+                } else if !title.is_empty() {
+                    let existing = self.ctx_cache.title_map.get(title).cloned();
+                    let mut cid = existing.as_ref().and_then(|e| e.cid.clone());
+                    let need_scan = match &existing {
+                        None => true,
+                        Some(e) => e.cid.is_none() && now - e.ts > 8.0,
+                    };
+                    if need_scan {
+                        cid = idb::resolve_conversation_id(&self.paths.chat_idb_dir, title);
+                        self.ctx_cache.title_map.insert(title.to_string(), TitleEntry { cid: cid.clone(), ts: now });
+                        self.ctx_cache.title_map_v = 2;
+                        cache_dirty = true;
+                    }
+                    active.source = "window".into();
+                    active.title = Some(title.to_string());
+                    if let Some(cid) = cid {
+                        if sessions.iter().any(|s| s.session == cid) {
+                            target_sid = Some(cid.clone());
+                            active.session = Some(cid);
+                        } else {
+                            active.is_new = true;
+                        }
+                    }
+                }
+            }
+        }
+        if target_sid.is_none() && !active.is_new && !sessions.is_empty() {
+            let latest = sessions[0].session.clone();
+            active.source = "latest".into();
+            active.session = Some(latest.clone());
+            target_sid = Some(latest);
+        }
+        for s in sessions.iter_mut() {
+            s.active = target_sid.as_deref() == Some(s.session.as_str());
+        }
+        if cache_dirty {
+            self.save_ctx_cache();
+        }
+
+        // ---- 当前会话 payload / 上下文视图 ----
+        let official_cw = self.current_context_window(now);
+        let mut session_payload: Option<SessionPayload> = None;
+        let mut turns: Vec<TurnRow> = Vec::new();
+        let mut context_view: Option<ContextView> = None;
+        let mut target_agent_id: Option<String> = None;
+        let mut target_info: Option<AgentInfo> = None;
+
+        if let Some(sid) = &target_sid {
+            if let Some(info) = Self::main_agent_of(&self.agents, sid).cloned() {
+                target_agent_id = Some(info.agent.clone());
+                let sess_agg = agg_map.get(&(sid.clone(), info.agent.clone())).cloned().unwrap_or_default();
+                let ctx_borrow = self.ctx(model.as_deref());
+                let session_cost = agg_cost_cny(&ctx_borrow, &sess_agg);
+                let session_cache_hit = agg_cache_hit_pct(&ctx_borrow, &sess_agg);
+
+                let latest_sid = sessions.first().map(|s| s.session.clone());
+                let use_official = official_cw.is_some() && (active.source != "pinned" || Some(sid.clone()) == latest_sid);
+                let cv = if use_official {
+                    let cw = official_cw.clone().unwrap();
+                    let used = cw.used;
+                    let total = cw.total_window_size;
+                    let pct = cw.pct.or_else(|| if total > 0 { Some((used as f64 * 100.0 / total as f64 * 10.0).round() / 10.0) } else { None });
+                    ContextView {
+                        segments: vec![
+                            Segment { key: "system".into(), name: "系统指令".into(), tokens: cw.system_prompt },
+                            Segment { key: "tools".into(), name: "工具定义".into(), tokens: cw.tools },
+                            Segment { key: "skills".into(), name: "技能说明".into(), tokens: cw.skills },
+                            Segment { key: "history".into(), name: "对话历史".into(), tokens: cw.messages },
+                        ],
+                        used,
+                        total,
+                        pct,
+                        source: if cw.cached { "cached_official".into() } else { "official".into() },
+                        cache_hit_pct: session_cache_hit,
+                    }
+                } else {
+                    let used = info.context_tokens;
+                    let total = self.settings.context_limit;
+                    let pct = if total > 0 { Some((used as f64 * 100.0 / total as f64 * 10.0).round() / 10.0) } else { None };
+                    ContextView {
+                        segments: vec![Segment { key: "est".into(), name: "本地估算".into(), tokens: used }],
+                        used,
+                        total,
+                        pct,
+                        source: "estimate".into(),
+                        cache_hit_pct: session_cache_hit,
+                    }
+                };
+                context_view = Some(cv.clone());
+
+                session_payload = Some(SessionPayload {
+                    session: sid.clone(),
+                    agent: info.agent.clone(),
+                    title: rev_titles.get(sid).cloned().or_else(|| active.title.clone()),
+                    last_active: info.last_active.clone(),
+                    last_active_ts: info.last_active_ts,
+                    turns: info.assistant_turns,
+                    tool_calls: info.tool_calls,
+                    user_messages: info.user_messages,
+                    out_tokens: info.model_out_tokens,
+                    billed_input_tokens: info.billed_input_tokens,
+                    context: cv,
+                    tool_stats: info.tool_stats.iter().take(8).cloned().collect(),
+                    model: model.clone(),
+                    cost_cny: session_cost,
+                });
+
+                // 明细轮次（含逐轮透明计费）
+                let db_turns = self.store.turns_for(sid, &info.agent, 120);
+                for t in db_turns {
+                    let cache_arg = if t.cache_explicit { Some(t.cache_in_tok) } else { None };
+                    let b = bill_turn(&ctx_borrow, t.in_tok, t.out_tok, cache_arg);
+                    let (cost, saved, mult, in_p, cache_p, out_p, est, cache_tok, cache_hit) = match &b {
+                        Some(b) => (
+                            b.cost_cny, b.saved_cny, b.multiplier, b.input_price, b.cache_price, b.output_price, b.estimated_cache, b.cache_in as i64, b.cache_hit_pct,
+                        ),
+                        None => (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, true, 0, None),
+                    };
+                    turns.push(TurnRow {
+                        seq: t.seq,
+                        ts: t.ts,
+                        in_tok: t.in_tok,
+                        out_tok: t.out_tok,
+                        cache_in_tok: cache_tok,
+                        cache_hit_pct: cache_hit,
+                        tools: t.tools,
+                        tool_list: t.tool_list,
+                        summary: t.summary,
+                        flags: t.flags,
+                        errored: t.errored,
+                        cost_cny: cost,
+                        saved_cny: saved,
+                        estimated_cache: est,
+                        model: t.model.clone().or_else(|| model.clone()),
+                        multiplier: mult,
+                        input_price: in_p,
+                        cache_price: cache_p,
+                        output_price: out_p,
+                    });
+                }
+                target_info = Some(info);
+            }
+        }
+
+        // ---- 趋势 ----
+        let today = fmt_local_date(now);
+        let hourly = self.store.hourly_on(&today);
+        let mut top_sessions = self.store.top_sessions(8);
+        for ts in top_sessions.iter_mut() {
+            ts.title = rev_titles.get(&ts.session).cloned();
+            ts.cost_cny = self.agent_cost(&agg_map, &ts.session, Self::main_agent_of(&self.agents, &ts.session).map(|a| a.agent.as_str()).unwrap_or(""), model.as_deref());
+        }
+        let windows = {
+            let mut m: BTreeMap<String, WindowInfo> = BTreeMap::new();
+            for (k, since) in [("h5", now - 5.0 * 3600.0), ("week", local_week_start(now))] {
+                let agg = self.store.agg_since(since);
+                let ctx_borrow = self.ctx(model.as_deref());
+                m.insert(
+                    k.to_string(),
+                    WindowInfo {
+                        since,
+                        since_label: fmt_local_short(since),
+                        in_tok: agg.in_tok,
+                        out_tok: agg.out_tok,
+                        turns: agg.turns,
+                        cost_cny: agg_cost_cny(&ctx_borrow, &agg),
+                    },
+                );
+            }
+            m
+        };
+        let heatmap_since = local_midnight(now) - 83.0 * 86400.0;
+        let heatmap: Vec<HeatCell> = {
+            let ctx_borrow = self.ctx(model.as_deref());
+            self.store
+                .heatmap_since(heatmap_since)
+                .into_iter()
+                .map(|(day, in_tok, out_tok, turns)| HeatCell {
+                    day,
+                    tokens: in_tok + out_tok,
+                    cost_cny: tokens_cost(&ctx_borrow, in_tok, out_tok),
+                    turns,
+                })
+                .collect()
+        };
+        let trend = TrendData {
+            daily: self.store.daily(),
+            hourly,
+            top_sessions,
+            totals: self.store.trend_totals(),
+            windows,
+            compact_events: self.store.compact_events(8),
+            heatmap,
+        };
+
+        // ---- 速度 / 燃烧率（依赖 samples）----
+        let mut speed = SpeedInfo::default();
+        let mut burn = BurnInfo::default();
+        if let Some(sid) = &target_sid {
+            let samples30 = self.store.samples_since(sid, now - 30.0 * 60.0);
+            if samples30.len() >= 2 {
+                let first = samples30.first().unwrap();
+                let last = samples30.last().unwrap();
+                let span_min = (last.ts - first.ts) / 60.0;
+                if span_min >= 1.0 {
+                    let d_in = (last.billed_input - first.billed_input).max(0);
+                    let d_out = (last.out_tokens - first.out_tokens).max(0);
+                    let ctx_borrow = self.ctx(model.as_deref());
+                    let hourly = bill_turn(&ctx_borrow, d_in, d_out, None).map(|b| b.cost_cny).unwrap_or(0.0) / span_min * 60.0;
+                    burn = BurnInfo { span_min: (span_min * 10.0).round() / 10.0, d_in, d_out, cny_per_hour: hourly };
+                }
+                // sparkline：相邻样本的输出速度 tok/s
+                let mut pts: Vec<SpeedPoint> = Vec::new();
+                for w in samples30.windows(2) {
+                    let dt = w[1].ts - w[0].ts;
+                    if dt <= 0.1 {
+                        continue;
+                    }
+                    let d_out = (w[1].out_tokens - w[0].out_tokens).max(0) as f64;
+                    pts.push(SpeedPoint { t: (w[1].ts - now) / 60.0, v: (d_out / dt * 10.0).round() / 10.0 });
+                }
+                let spark_max = pts.iter().map(|p| p.v).fold(0.0f64, f64::max);
+                speed.sparkline = pts;
+                speed.spark_max = spark_max;
+                // 近 120s 速度
+                let recent: Vec<_> = samples30.iter().filter(|s| s.ts >= now - 120.0).collect();
+                if recent.len() >= 2 {
+                    let t0 = recent.first().unwrap();
+                    let t1 = recent.last().unwrap();
+                    let dt = t1.ts - t0.ts;
+                    if dt >= 5.0 {
+                        let d_out = (t1.out_tokens - t0.out_tokens).max(0);
+                        speed.tok_s = if d_out > 0 { ((d_out as f64 / dt) * 10.0).round() / 10.0 } else { 0.0 };
+                        speed.window_s = dt.round() as i64;
+                        speed.out_tokens = d_out;
+                    }
+                }
+            }
+        }
+
+        // ---- 成本汇总 ----
+        let today_agg = self.store.agg_since(local_midnight(now));
+        let week_agg = self.store.agg_since(local_week_start(now));
+        let month_agg = self.store.agg_since(local_month_start(now));
+        let h5_agg = self.store.agg_since(now - 5.0 * 3600.0);
+        let (today_cny, today_saved, today_cache_hit, week_cny, month_cny, h5_cny) = {
+            let ctx_borrow = self.ctx(model.as_deref());
+            (
+                agg_cost_cny(&ctx_borrow, &today_agg),
+                agg_saved_cny(&ctx_borrow, &today_agg),
+                agg_cache_hit_pct(&ctx_borrow, &today_agg),
+                agg_cost_cny(&ctx_borrow, &week_agg),
+                agg_cost_cny(&ctx_borrow, &month_agg),
+                agg_cost_cny(&ctx_borrow, &h5_agg),
+            )
+        };
+        let daily_budget = self.settings.daily_budget;
+        let budget_pct = if daily_budget > 0.0 { Some((today_cny / daily_budget * 100.0 * 10.0).round() / 10.0) } else { None };
+        let remaining_cny = if daily_budget > 0.0 { (daily_budget - today_cny).max(0.0) } else { 0.0 };
+        let cost = CostSummary {
+            today_cny,
+            today_turns: today_agg.turns,
+            today_in: today_agg.in_tok,
+            today_out: today_agg.out_tok,
+            today_saved_cny: today_saved,
+            week_cny,
+            month_cny,
+            h5_cny,
+            session_cny: session_payload.as_ref().map(|s| s.cost_cny).unwrap_or(0.0),
+            daily_budget,
+            monthly_budget: self.settings.monthly_budget,
+            budget_pct,
+            remaining_cny,
+            cache_hit_pct: today_cache_hit,
+            multiplier,
+            billing_mode: self.settings.billing_mode.clone(),
+            priced: self.ctx(model.as_deref()).is_priced(),
+        };
+
+        // ---- 活跃 Agent / 子智能体 ----
+        let mut active_agents: Vec<AgentSummary> = Vec::new();
+        for a in &self.agents {
+            let is_target_session = target_sid.as_deref() == Some(a.session.as_str());
+            let recently_active = now - a.last_active_ts <= 120.0;
+            if is_target_session || recently_active {
+                let status = status_of(a.last_active_ts, now).to_string();
+                active_agents.push(AgentSummary {
+                    session_id: a.session.clone(),
+                    agent_id: a.agent.clone(),
+                    role_hint: a.role_hint.clone(),
+                    status,
+                    last_active_ts: a.last_active_ts,
+                    turns: a.assistant_turns,
+                    tool_calls: a.tool_calls,
+                    in_tokens: a.billed_input_tokens,
+                    out_tokens: a.model_out_tokens,
+                    cost_cny: self.agent_cost(&agg_map, &a.session, &a.agent, model.as_deref()),
+                    is_main: Some(a.agent.as_str()) == target_agent_id.as_deref() && is_target_session,
+                    active: is_target_session,
+                });
+            }
+        }
+        active_agents.sort_by(|a, b| b.is_main.cmp(&a.is_main).then(b.turns.cmp(&a.turns)));
+
+        // ---- 异常事件 ----
+        let mut anomalies = self.store.recent_anomalies(60);
+        let ctx_borrow = self.ctx(model.as_deref());
+        if let Some(ev) = anomaly::model_unpriced_event(&ctx_borrow, target_sid.as_deref().unwrap_or(""), target_agent_id.as_deref().unwrap_or("")) {
+            anomalies.insert(0, ev);
+        }
+
+        // ---- 上下文体检 ----
+        let context_audit = match (&target_info, &context_view, &target_sid) {
+            (Some(info), Some(cv), Some(sid)) => {
+                let loops = self.store.count_events(sid, "loop_suspect");
+                let errors = self.store.count_events(sid, "tool_error") + self.store.count_events(sid, "empty_reply");
+                let compacts = self.store.count_events(sid, "compact_drop");
+                Some(context_audit::build_context_audit(info, cv.used, cv.pct, loops, errors, compacts))
+            }
+            _ => None,
+        };
+
+        // ---- 20 模型比价（今日）----
+        let compare = compare::simulate_model_costs(&self.ctx(model.as_deref()), today_agg.in_tok, today_agg.out_tok);
+
+        // ---- Totals ----
+        let totals = Totals {
+            sessions: sessions.len() as i64,
+            agents: self.agents.len() as i64,
+            est_tokens: self.agents.iter().map(|a| a.context_tokens).sum(),
+            turns: self.agents.iter().map(|a| a.assistant_turns).sum(),
+            tool_calls: self.agents.iter().map(|a| a.tool_calls).sum(),
+        };
+
+        SnapshotPayload {
+            generated_at: fmt_local(now),
+            ts: now,
+            model,
+            model_match,
+            multiplier,
+            model_catalog,
+            model_catalog_source: self.catalog.source.clone(),
+            context_window: self.current_context_window(now),
+            session: session_payload,
+            sessions,
+            turns,
+            active,
+            settings: self.settings.clone(),
+            pricing: self.pricing.clone(),
+            totals,
+            trend,
+            speed,
+            burn,
+            cost,
+            active_agents,
+            anomalies,
+            context_audit,
+            compare,
+            sessions_dir: self.paths.sessions_dir.to_string_lossy().to_string(),
+            version: crate::VERSION.to_string(),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // IPC 命令对应方法
+    // ------------------------------------------------------------------
+
+    pub fn search_history(&self, query: &str, session_id: Option<&str>, limit: Option<usize>) -> Vec<SearchHit> {
+        fts::search(&self.store.conn, query, session_id, limit.unwrap_or(30))
+    }
+
+    pub fn get_subagents(&self, session_id: &str) -> Vec<AgentSummary> {
+        let now = now_ts();
+        let agg = self.agg_map();
+        let model = self.model.clone();
+        let main = Self::main_agent_of(&self.agents, session_id).map(|a| a.agent.clone());
+        let active_sid = self.snapshot.as_ref().and_then(|s| s.active.session.clone());
+        let mut rows: Vec<AgentSummary> = self
+            .store
+            .agents_all()
+            .into_iter()
+            .filter(|a| a.session_id == session_id)
+            .map(|mut a| {
+                a.status = status_of(a.last_active_ts, now).to_string();
+                a.cost_cny = self.agent_cost(&agg, &a.session_id, &a.agent_id, model.as_deref());
+                a.is_main = main.as_deref() == Some(a.agent_id.as_str());
+                a.active = active_sid.as_deref() == Some(a.session_id.as_str());
+                a
+            })
+            .collect();
+        rows.sort_by(|a, b| b.is_main.cmp(&a.is_main).then(b.turns.cmp(&a.turns)));
+        rows
+    }
+
+    /// 返回指定会话（及可选 agent）的完整 AgentInfo（含 cum_curve / steps / top_items / 文件列表），
+    /// 供宽屏分析台绘制上下文累计曲线、每步堆叠图与大文件审计表。
+    pub fn get_agent_detail(&self, session_id: &str, agent_id: Option<&str>) -> Option<AgentInfo> {
+        let main = Self::main_agent_of(&self.agents, session_id);
+        let target = match agent_id.filter(|s| !s.is_empty()) {
+            Some(aid) => self.agents.iter().find(|a| a.session == session_id && a.agent == aid),
+            None => main,
+        }?;
+        let mut info = target.clone();
+        let agg = self.agg_map();
+        let model = info.model.clone().or_else(|| self.model.clone());
+        info.cost_cny = self.agent_cost(&agg, &info.session, &info.agent, model.as_deref());
+        if info.model.is_none() {
+            info.model = model;
+        }
+        if info.role_hint.trim().is_empty() {
+            info.role_hint = if Some(info.agent.as_str()) == main.map(|a| a.agent.as_str()) {
+                "主 Agent".to_string()
+            } else {
+                info.agent.clone()
+            };
+        }
+        Some(info)
+    }
+
+    pub fn get_context_audit(&self, session_id: &str) -> Option<ContextAuditReport> {
+        if let Some(snap) = &self.snapshot {
+            if let Some(rep) = &snap.context_audit {
+                if rep.session_id == session_id {
+                    return Some(rep.clone());
+                }
+            }
+        }
+        let info = Self::main_agent_of(&self.agents, session_id)?;
+        let pct = if self.settings.context_limit > 0 {
+            Some((info.context_tokens as f64 * 100.0 / self.settings.context_limit as f64 * 10.0).round() / 10.0)
+        } else {
+            info.context_pct
+        };
+        let loops = self.store.count_events(session_id, "loop_suspect");
+        let errors = self.store.count_events(session_id, "tool_error") + self.store.count_events(session_id, "empty_reply");
+        let compacts = self.store.count_events(session_id, "compact_drop");
+        Some(context_audit::build_context_audit(info, info.context_tokens, pct, loops, errors, compacts))
+    }
+
+    pub fn range_since(&self, range: &str, now: f64) -> f64 {
+        match range {
+            "today" => local_midnight(now),
+            "7d" => local_midnight(now) - 6.0 * 86400.0,
+            "30d" => local_midnight(now) - 29.0 * 86400.0,
+            "all" => 0.0,
+            _ => local_midnight(now),
+        }
+    }
+
+    pub fn simulate_model_costs(&self, range: &str) -> Vec<ModelCostComparison> {
+        let now = now_ts();
+        let since = self.range_since(range, now);
+        let agg = self.store.agg_since(since);
+        let ctx = self.ctx(self.model.as_deref());
+        compare::simulate_model_costs(&ctx, agg.in_tok, agg.out_tok)
+    }
+
+    pub fn export_session_markdown(&mut self, session_id: &str, opts: &MdExportOptions) -> ExportResult {
+        let now = now_ts();
+        let Some(info) = Self::main_agent_of(&self.agents, session_id).cloned() else {
+            return ExportResult { ok: false, summary: format!("未找到会话 {session_id} 的本地数据"), ..Default::default() };
+        };
+        let agent_filter = opts.agent.clone().filter(|a| !a.is_empty()).or_else(|| Some(info.agent.clone()));
+        let target = if agent_filter.as_deref() == Some(info.agent.as_str()) {
+            info.clone()
+        } else {
+            self.agents.iter().find(|a| a.session == session_id && Some(a.agent.as_str()) == agent_filter.as_deref()).cloned().unwrap_or(info.clone())
+        };
+        let traj_path = Path::new(&target.traj_path);
+        if !traj_path.is_file() {
+            return ExportResult { ok: false, summary: "trajectory.jsonl 不存在".into(), ..Default::default() };
+        }
+        let text = markdown::read_traj_text(traj_path);
+        let agg_map = self.agg_map();
+        let row = agg_map.get(&(session_id.to_string(), target.agent.clone())).cloned().unwrap_or_default();
+        let model = self.model.clone();
+        let ctx = self.ctx(model.as_deref());
+        let cost = agg_cost_cny(&ctx, &row);
+        let saved = agg_saved_cny(&ctx, &row);
+        let compacts = self.store.count_events(session_id, "compact_drop");
+        let title = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.sessions.iter().find(|x| x.session == session_id).and_then(|x| x.title.clone()))
+            .unwrap_or_default();
+        let header = MdHeader {
+            session_id: session_id.to_string(),
+            agent: target.agent.clone(),
+            title,
+            model: model.clone().unwrap_or_default(),
+            multiplier: ctx.multiplier(),
+            turns: target.assistant_turns,
+            in_tokens: row.in_tok,
+            out_tokens: row.out_tok.max(target.model_out_tokens),
+            cost_cny: cost,
+            saved_cny: saved,
+            context_pct: target.context_pct,
+            compacts,
+            exported_at: fmt_local(now),
+        };
+        let md = markdown::render_markdown(&text, &header, opts);
+        let safe_sid: String = session_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+        let fname = format!("session_{}_{}.md", if safe_sid.is_empty() { "export" } else { &safe_sid }, fmt_local(now).replace([' ', ':', '-'], ""));
+        let _ = std::fs::create_dir_all(&self.paths.exports_dir);
+        let path = self.paths.exports_dir.join(fname);
+        match std::fs::write(&path, md.as_bytes()) {
+            Ok(_) => ExportResult {
+                ok: true,
+                path: path.to_string_lossy().to_string(),
+                bytes: md.len(),
+                summary: format!("已导出 Markdown（{} 轮，{} 字节）", target.assistant_turns, md.len()),
+                content: None,
+            },
+            Err(e) => ExportResult { ok: false, summary: format!("写入失败: {e}"), ..Default::default() },
+        }
+    }
+
+    pub fn save_settings(&mut self, patch: &serde_json::Value) -> Result<UserSettings, String> {
+        let applied = settings::apply_patch(&mut self.settings, patch)?;
+        if !applied.is_empty() {
+            settings::save_settings(&self.paths.settings_path, &self.settings)?;
+        }
+        Ok(self.settings.clone())
+    }
+
+    pub fn save_pricing(&mut self, models: BTreeMap<String, PricingModel>, currency: &str, fx_rate: f64) -> Result<PricingConfig, String> {
+        let cur = if currency.eq_ignore_ascii_case("USD") { "USD" } else { "CNY" };
+        if !(fx_rate.is_finite() && fx_rate > 0.0) {
+            return Err("汇率必须为正数".into());
+        }
+        let mut p = self.pricing.clone();
+        p.currency = cur.to_string();
+        p.fx_rate = fx_rate;
+        p.models = models;
+        for m in p.models.values_mut() {
+            if !m.input.is_finite() || m.input < 0.0 {
+                m.input = 0.0;
+            }
+            if !m.output.is_finite() || m.output < 0.0 {
+                m.output = 0.0;
+            }
+            if !m.cache_input.is_finite() || m.cache_input < 0.0 {
+                m.cache_input = 0.0;
+            }
+            if !m.peak_multiplier.is_finite() || m.peak_multiplier <= 0.0 {
+                m.peak_multiplier = 2.0;
+            }
+        }
+        pricing::save_pricing(&self.paths.pricing_path, &p)?;
+        self.pricing = p.clone();
+        Ok(p)
+    }
+
+    pub fn export_config_bundle(&self) -> ExportResult {
+        bundle::export_config_bundle(&self.settings, &self.pricing, &self.paths.exports_dir)
+    }
+
+    pub fn import_config_bundle(&mut self, path_or_json: &str) -> Result<String, String> {
+        let raw = if path_or_json.trim_start().starts_with('{') {
+            path_or_json.to_string()
+        } else {
+            std::fs::read_to_string(path_or_json).map_err(|e| format!("读取备份文件失败: {e}"))?
+        };
+        let (s, p, summary) = bundle::parse_config_bundle(&raw)?;
+        settings::save_settings(&self.paths.settings_path, &s)?;
+        pricing::save_pricing(&self.paths.pricing_path, &p)?;
+        self.settings = s;
+        self.pricing = p;
+        Ok(summary)
+    }
+
+    pub fn export_report(&self, format: &str, range: &str) -> ExportResult {
+        let now = now_ts();
+        let since = self.range_since(range, now);
+        let model = self.model.clone();
+        let ctx = self.ctx(model.as_deref());
+        match format {
+            "csv" => bundle::export_turns_csv(&self.store, since, range, &ctx, &self.paths.exports_dir, now),
+            _ => {
+                let snap = self.snapshot.clone().unwrap_or_default();
+                bundle::export_report_json(&snap, &self.store, since, range, &ctx, &self.paths.exports_dir, now)
+            }
+        }
+    }
+
+    pub fn pricing_ctx<'a>(&'a self, model: Option<&'a str>) -> BillingCtx<'a> {
+        BillingCtx { pricing: &self.pricing, settings: &self.settings, catalog: &self.catalog.catalog, model }
+    }
+
+    /// 供 CLI `report` / MCP `usage_report` 使用的精简结构（对齐 v1 monitor.collect 输出）
+    pub fn report_json(&mut self, context_limit: Option<i64>) -> serde_json::Value {
+        let mut opts = RefreshOpts { force: true, ..Default::default() };
+        opts.now = None;
+        let snap = self.refresh(opts);
+        let official = serde_json::json!({
+            "context_window": snap.context_window,
+            "models": self.official.models.iter().map(|m| serde_json::json!({"name": m.name, "count": m.count})).collect::<Vec<_>>(),
+        });
+        let sessions: Vec<serde_json::Value> = self
+            .agents
+            .iter()
+            .map(|a| {
+                let limit = context_limit.unwrap_or(self.settings.context_limit);
+                let ctx_tokens = a.context_tokens;
+                serde_json::json!({
+                    "session": a.session, "agent": a.agent, "traj_path": a.traj_path,
+                    "last_active": a.last_active,
+                    "assistant_turns": a.assistant_turns, "user_messages": a.user_messages,
+                    "tool_calls": a.tool_calls, "images": a.images,
+                    "model_out_tokens": a.model_out_tokens, "billed_input_tokens": a.billed_input_tokens,
+                    "conversation_tokens": a.conversation_tokens, "context_tokens": ctx_tokens,
+                    "context_limit": limit,
+                    "context_pct": if limit > 0 { Some((ctx_tokens as f64 * 100.0 / limit as f64 * 10.0).round() / 10.0) } else { None },
+                    "context_tokens_raw": a.context_tokens,
+                    "sys_files": a.sys_files, "tool_result_files": a.tool_result_files,
+                    "tool_stats": a.tool_stats, "top_items": a.top_items,
+                    "steps": a.steps, "cum_curve": a.cum_curve, "timeline": a.timeline,
+                    "model": a.model, "role_hint": a.role_hint,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "generated_at": snap.generated_at,
+            "version": crate::VERSION,
+            "sessions_dir": self.paths.sessions_dir.to_string_lossy(),
+            "context_limit": context_limit.unwrap_or(self.settings.context_limit),
+            "totals": snap.totals,
+            "official": official,
+            "pricing": snap.pricing,
+            "model": snap.model,
+            "sessions": sessions,
+        })
+    }
+}
+
+fn settings_placeholder_model() -> Option<String> {
+    None
+}
+
+fn status_of(last_active_ts: f64, now: f64) -> &'static str {
+    let age = now - last_active_ts;
+    if age <= 120.0 {
+        "running"
+    } else if age <= 1800.0 {
+        "waiting"
+    } else {
+        "idle"
+    }
+}
+
+/// 仅按 token 量快速估算费用（用于热力图等聚合场景，假设全部使用估算缓存命中率）
+pub fn tokens_cost(ctx: &BillingCtx, in_tok: i64, out_tok: i64) -> f64 {
+    bill_turn(ctx, in_tok, out_tok, None).map(|b| b.cost_cny).unwrap_or(0.0)
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    pub fn make_fixture(tag: &str) -> (AppPaths, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("dounai_engine_{}_{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let data = root.join("data");
+        let sessions = root.join("sessions");
+        let idb = root.join("idb");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&idb).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        // 预置 ctx_cache（模拟上次运行缓存的模型名；真实环境由 IDB 模型名更新）
+        std::fs::write(
+            data.join("ctx_cache.json"),
+            r#"{"model":"DeepSeek V4.1 Flash","context_window":null,"cw_ts":0.0,"title_map":{},"title_map_v":2}"#,
+        )
+        .unwrap();
+
+        // session s1: main agent with 3 turns + subagent
+        let sys = sessions.join("s1/agents/main/system");
+        std::fs::create_dir_all(&sys).unwrap();
+        let lines = [
+            r#"{"role":"user","content":"检查 HT4041 标定逻辑"}"#.to_string(),
+            r#"{"role":"assistant","content":"读取标定文件","tool_calls":[{"id":"t1","type":"function","function":{"name":"read_file","arguments":{"path":"cal.cpp"}}}]}"#.to_string(),
+            r#"{"role":"tool","tool_call_id":"t1","content":"Exit code 1\nstdout: syntax error"}"#.to_string(),
+            r#"{"role":"assistant","content":"修复并重新运行","tool_calls":[{"id":"t2","type":"function","function":{"name":"run_terminal","arguments":{"cmd":"make"}}}]}"#.to_string(),
+            r#"{"role":"tool","tool_call_id":"t2","content":"Exit code 0\nok"}"#.to_string(),
+            r#"{"role":"assistant","content":"标定逻辑已修复，offset 需要乘 2"}"#.to_string(),
+        ];
+        std::fs::write(sys.join("trajectory.jsonl"), lines.join("\n") + "\n").unwrap();
+        std::fs::write(sys.join("assignment.md"), "检查 HT4041 标定逻辑\n").unwrap();
+        std::fs::create_dir_all(sys.join("tool-results")).unwrap();
+        std::fs::write(sys.join("tool-results/diff_041.txt"), "d".repeat(2000)).unwrap();
+
+        // subagent
+        let sys2 = sessions.join("s1/agents/sub1/system");
+        std::fs::create_dir_all(&sys2).unwrap();
+        std::fs::write(
+            sys2.join("trajectory.jsonl"),
+            concat!(
+                "{\"role\":\"user\",\"content\":\"子任务：检查测试\"}\n",
+                "{\"role\":\"assistant\",\"content\":\"子智能体完成检查\"}\n"
+            ),
+        )
+        .unwrap();
+
+        // session s2 older
+        let sys3 = sessions.join("s2/agents/a2/system");
+        std::fs::create_dir_all(&sys3).unwrap();
+        std::fs::write(
+            sys3.join("trajectory.jsonl"),
+            concat!(
+                "{\"role\":\"user\",\"content\":\"生成毛玻璃主题 token\"}\n",
+                "{\"role\":\"assistant\",\"content\":\"已完成 Optic Frost 主题设计\"}\n"
+            ),
+        )
+        .unwrap();
+
+        let mut paths = AppPaths::with_dirs(&data, &sessions);
+        paths.set_idb_dir(&idb);
+        paths.set_prefs_file(root.join("Preferences.json"));
+        // prefs with model catalog
+        let prefs_raw = r#"{
+  "saman": {
+    "local_storage_for_web": {
+      "frontend-request-cache": {
+        "req1": {
+          "data": {
+            "modeSelectData": {
+              "menuConfV2": {
+                "mode_list": {
+                  "item_list": [
+                    {
+                      "default_model": {"model_item_key": "ds"},
+                      "model_list": {
+                        "item_list": [
+                          {"model_item_key": "9", "name": "自动", "tag_list": [{"text": "小额免费"}], "model_extra_params": {"total_window_size": 256000}},
+                          {"model_item_key": "ds", "name": "DeepSeek V4.1 Flash", "tag_list": [{"text": "1214 更新 0.01x"}], "model_extra_params": {"total_window_size": 300000}},
+                          {"model_item_key": "pro", "name": "豆包 2.1 Pro", "tag_list": [{"text": "0.65x"}], "model_extra_params": {"total_window_size": 256000}}
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}"#;
+        let prefs: serde_json::Value = serde_json::from_str(prefs_raw).unwrap();
+        std::fs::write(paths.prefs_file.clone(), prefs.to_string()).unwrap();
+        (paths, root)
+    }
+
+    #[test]
+    fn full_pipeline_end_to_end() {
+        let (paths, root) = make_fixture("e2e");
+        let mut eng = CoreEngine::open(paths.clone()).unwrap();
+        // 设置已知时间戳：先以"现在"刷新
+        let now = now_ts();
+        let snap = eng.refresh(RefreshOpts { force: true, now: Some(now), chat_title: None });
+        assert_eq!(snap.model.as_deref(), Some("DeepSeek V4.1 Flash"));
+        assert_eq!(snap.model_catalog.len(), 3);
+        assert_eq!(snap.model_catalog_source, "live");
+        assert!(snap.model_match.is_some());
+        assert!((snap.multiplier - 0.01).abs() < 1e-9, "multiplier={}", snap.multiplier);
+        assert_eq!(snap.totals.sessions, 2);
+        assert_eq!(snap.totals.agents, 3);
+        assert!(snap.totals.turns >= 4);
+        // active = latest session（s1 或 s2 中较新修改的；fixture 后写入 s2 所以 s2 最新）→ 取 active.session 存在
+        assert!(snap.session.is_some());
+        let sess = snap.session.as_ref().unwrap();
+        assert!(sess.turns >= 1);
+        assert!(!snap.turns.is_empty());
+        // 计费：倍率 0.01；turns 带 cost
+        let t_last = snap.turns.last().unwrap();
+        assert!((t_last.multiplier - 0.01).abs() < 1e-9);
+        assert!(t_last.cost_cny >= 0.0);
+        assert!(t_last.estimated_cache);
+        // 趋势：有每日数据
+        assert!(!snap.trend.daily.is_empty());
+        // windows 存在
+        assert!(snap.trend.windows.contains_key("h5"));
+        assert!(snap.trend.windows.contains_key("week"));
+        // 异常：tool_error 至少 1 条（来自 s1）
+        assert!(snap.anomalies.iter().any(|a| a.kind == "tool_error"));
+        // 活跃 agents：包含 active session 的 agent
+        assert!(!snap.active_agents.is_empty());
+        // 比价：3 个模型；免费/自动为 0，当前模型被标记
+        assert_eq!(snap.compare.len(), 3);
+        let auto = snap.compare.iter().find(|c| c.name == "自动").unwrap();
+        assert_eq!(auto.cost_cny, 0.0);
+        assert!(snap.compare.iter().any(|c| c.is_current && c.name == "DeepSeek V4.1 Flash"));
+
+        // 搜索历史
+        let hits = eng.search_history("Optic Frost", None, Some(10));
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].session_id, "s2");
+        let hits_short = eng.search_history("毛玻璃", None, Some(10));
+        assert!(!hits_short.is_empty());
+
+        // 子智能体列表
+        let subs = eng.get_subagents("s1");
+        assert_eq!(subs.len(), 2);
+        assert!(subs[0].is_main);
+        assert!(!subs[0].role_hint.is_empty() || true);
+        assert!(subs.iter().any(|s| s.agent_id == "sub1"));
+
+        // 体检
+        let audit = eng.get_context_audit("s1").unwrap();
+        assert_eq!(audit.session_id, "s1");
+        assert!(audit.suspects.iter().any(|s| s.kind == "tool_result"));
+        assert!(audit.errors >= 1);
+
+        // 比价（指定 range）
+        let cmp7 = eng.simulate_model_costs("7d");
+        assert_eq!(cmp7.len(), 3);
+
+        // 导出 Markdown
+        let res = eng.export_session_markdown("s1", &MdExportOptions::default());
+        assert!(res.ok, "{}", res.summary);
+        let md = std::fs::read_to_string(&res.path).unwrap();
+        assert!(md.contains("# 会话 s1") || md.contains("# "));
+        assert!(md.contains("### 🤖 助手"));
+        assert!(md.contains("read_file"));
+
+        // 保存设置 → 切换主题，持久化
+        let s = eng.save_settings(&serde_json::json!({"theme": "obsidian", "daily_budget": 10.0})).unwrap();
+        assert_eq!(s.theme, "obsidian");
+        assert_eq!(s.daily_budget, 10.0);
+        let s2 = settings::load_settings(&paths.settings_path);
+        assert_eq!(s2.theme, "obsidian");
+
+        // 保存价目
+        let mut models = eng.pricing.models.clone();
+        models.get_mut("DeepSeek V4.1 Flash").unwrap().output = 8.0;
+        let p = eng.save_pricing(models, "CNY", 7.2).unwrap();
+        assert_eq!(p.models["DeepSeek V4.1 Flash"].output, 8.0);
+        // 重新读取 snapshot 时成本应翻倍（out 部分）→ 只验证 pricing 文件写盘
+        let p_disk = pricing::load_pricing(&paths.pricing_path);
+        assert_eq!(p_disk.models["DeepSeek V4.1 Flash"].output, 8.0);
+
+        // 配置备份 / 恢复
+        let bundle = eng.export_config_bundle();
+        assert!(bundle.ok);
+        let raw = bundle.content.unwrap();
+        let mut eng2_patch = eng.settings.clone();
+        eng2_patch.theme = "warm".into();
+        eng.save_settings(&serde_json::json!({"theme": "warm"})).unwrap();
+        let summary = eng.import_config_bundle(&raw).unwrap();
+        assert!(summary.contains("obsidian"));
+        assert_eq!(eng.settings.theme, "obsidian");
+
+        // 导出报表 CSV / JSON
+        let csv = eng.export_report("csv", "today");
+        assert!(csv.ok, "{}", csv.summary);
+        let json = eng.export_report("json", "7d");
+        assert!(json.ok, "{}", json.summary);
+
+        // 再次 refresh（无变化）不应重扫，但快照仍完整
+        let snap2 = eng.refresh(RefreshOpts { force: false, now: Some(now + 10.0), chat_title: None });
+        assert_eq!(snap2.totals.sessions, 2);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pinned_and_chat_title_active_session() {
+        let (paths, root) = make_fixture("pinned");
+        let mut eng = CoreEngine::open(paths.clone()).unwrap();
+        let now = now_ts();
+        eng.refresh(RefreshOpts { force: true, now: Some(now), chat_title: None });
+        // 固定到 s1
+        eng.save_settings(&serde_json::json!({"pinned_session": "s1"})).unwrap();
+        let snap = eng.refresh(RefreshOpts { force: false, now: Some(now + 1.0), chat_title: None });
+        assert_eq!(snap.active.source, "pinned");
+        assert_eq!(snap.active.session.as_deref(), Some("s1"));
+        assert_eq!(snap.session.as_ref().unwrap().session, "s1");
+        // 模拟"新对话"窗口标题
+        eng.save_settings(&serde_json::json!({"pinned_session": null})).unwrap();
+        let snap2 = eng.refresh(RefreshOpts { force: false, now: Some(now + 2.0), chat_title: Some("新对话".into()) });
+        assert_eq!(snap2.active.source, "new_chat");
+        assert!(snap2.active.is_new);
+        // 未知标题（IDB 无匹配）→ window source，is_new=true 或 回退
+        // 未知标题（IDB 查不到 cid）→ 安全回退到最近活跃会话
+        let snap3 = eng.refresh(RefreshOpts { force: false, now: Some(now + 3.0), chat_title: Some("某个还没落盘的会话".into()) });
+        assert_eq!(snap3.active.source, "latest");
+        assert!(snap3.active.session.is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

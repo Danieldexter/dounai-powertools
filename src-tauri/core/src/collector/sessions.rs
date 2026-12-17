@@ -1,0 +1,869 @@
+//! 多 Agent 增量解析：按字节偏移量解析 `trajectory.jsonl`，缓存解析状态（`AgentState`），
+//! 只在文件变化时解析新增的完整行；文件被截断/重写（/compact）时自动重置并记录压缩事件。
+//! 同时提供 CJK Token 估算、工具调用统计、异常检测（工具报错 / 空回复 / 死循环嫌疑 / 压缩）。
+
+use crate::types::*;
+use crate::util::{est_tokens, fmt_local, preview, value_text};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+// ---------------------------------------------------------------------------
+// 可持久化的增量解析状态
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct AgentState {
+    pub offset: u64,
+    pub cum: i64,
+    pub seq: i64,
+    pub line_index: i64,
+    pub assistant_turns: i64,
+    pub user_messages: i64,
+    pub tool_result_messages: i64,
+    pub tool_calls: i64,
+    pub images: i64,
+    pub model_out_tokens: i64,
+    pub billed_input_tokens: i64,
+    pub tool_stats: BTreeMap<String, ToolStat>,
+    pub tool_id_names: HashMap<String, String>,
+    pub cum_curve: Vec<i64>,
+    pub steps: Vec<StepPoint>,
+    pub top_items: Vec<TopItem>,
+    pub timeline: Vec<TimelineEntry>,
+    pub last_call_sig: String,
+    pub last_call_streak: i64,
+    pub loop_flagged_turn: i64,
+    pub prev_turn_in_tok: i64,
+    pub errored_turns: Vec<i64>,
+    pub anomalies: Vec<AnomalyEvent>,
+}
+
+/// 一次增量扫描的产物
+pub struct AgentScan {
+    pub info: AgentInfo,
+    pub state: AgentState,
+    pub new_turns: Vec<NewTurn>,
+    pub cleared_turns: bool,
+    pub new_messages: Vec<FtsMessage>,
+    pub anomalies: Vec<AnomalyEvent>,
+    pub compact: Option<CompactEvent>,
+    pub rewritten: bool,
+    pub state_changed: bool,
+}
+
+const MAX_FTS_CONTENT: usize = 8000;
+const MAX_TIMELINE: usize = 40;
+const MAX_TOP_ITEMS: usize = 40;
+const MAX_STEPS: usize = 420;
+const MAX_CUM_CURVE: usize = 4000;
+const MAX_ANOMALIES: usize = 120;
+const MAX_ERRORED_TURNS: usize = 300;
+
+fn is_tool_error(text: &str) -> bool {
+    static EXIT_RE: OnceLock<Regex> = OnceLock::new();
+    let t = text.trim_start();
+    if t.is_empty() {
+        return false;
+    }
+    // 按字符边界截取前 400 个字符（CJK 多字节字符不能按字节切片，否则会 panic）
+    let head: String = t.chars().take(400).collect();
+    let head = head.as_str();
+    if head.starts_with("Error")
+        || head.starts_with("error:")
+        || head.starts_with("Traceback (most recent call last)")
+        || head.starts_with("Command failed")
+        || head.starts_with("fatal:")
+        || head.starts_with("panic:")
+    {
+        return true;
+    }
+    let lower = head.to_lowercase();
+    if lower.contains("\"iserror\":true")
+        || lower.contains("\"iserror\": true")
+        || lower.contains("tool_disabled_in_env")
+        || lower.contains("panicked at")
+    {
+        return true;
+    }
+    let re = EXIT_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:exit code|exited with code|exit status)\s*[:=]?\s*([1-9]\d*)").expect("exit code regex")
+    });
+    re.is_match(head)
+}
+
+fn extract_cache_tokens(msg: &Value) -> Option<i64> {
+    const KEYS: [&str; 4] = ["cache_read_input_tokens", "cache_read_tokens", "cached_tokens", "cache_input_tokens"];
+    for container in [Some(msg), msg.get("usage")].into_iter().flatten() {
+        for k in KEYS {
+            if let Some(v) = container.get(k).and_then(|x| x.as_i64()) {
+                if v >= 0 {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    s.chars().take(max_chars).collect()
+}
+
+fn bump_counter(counter: &mut Vec<(String, i64)>, name: &str) {
+    if let Some(e) = counter.iter_mut().find(|(n, _)| n == name) {
+        e.1 += 1;
+    } else {
+        counter.push((name.to_string(), 1));
+    }
+}
+
+fn read_text_lossy(path: &Path) -> String {
+    std::fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+}
+
+fn collect_files_recursive(dir: &Path, base: &Path, out: &mut Vec<SysFile>, skip_components: &[&str]) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    entries.sort();
+    for p in entries {
+        let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if skip_components.contains(&name) {
+            continue;
+        }
+        if p.is_dir() {
+            collect_files_recursive(&p, base, out, skip_components);
+        } else if p.is_file() {
+            let Ok(meta) = p.metadata() else { continue };
+            if meta.len() == 0 {
+                continue;
+            }
+            let rel = p.strip_prefix(base).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+            let text = read_text_lossy(&p);
+            out.push(SysFile { name: rel, bytes: meta.len() as i64, est_tokens: est_tokens(&text) });
+        }
+    }
+}
+
+fn collect_tool_result_files(sys_dir: &Path) -> Vec<SysFile> {
+    let mut out = Vec::new();
+    let tr_dir = sys_dir.join("tool-results");
+    let Ok(rd) = std::fs::read_dir(&tr_dir) else { return out };
+    let mut paths: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_file()).collect();
+    paths.sort();
+    for p in paths {
+        let Ok(meta) = p.metadata() else { continue };
+        let text = read_text_lossy(&p);
+        out.push(SysFile {
+            name: p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string(),
+            bytes: meta.len() as i64,
+            est_tokens: est_tokens(&text),
+        });
+    }
+    out
+}
+
+fn role_hint_of(cands: &[std::path::PathBuf]) -> String {
+    for p in cands {
+        let Ok(bytes) = std::fs::read(p) else { continue };
+        let text = String::from_utf8_lossy(&bytes);
+        for line in text.lines() {
+            let l = line.trim().trim_start_matches('#').trim();
+            if !l.is_empty() {
+                return truncate_chars(l, 80);
+            }
+        }
+    }
+    String::new()
+}
+
+// ---------------------------------------------------------------------------
+// 主入口
+// ---------------------------------------------------------------------------
+
+pub fn scan_agent(
+    sessions_dir: &Path,
+    session_id: &str,
+    agent_id: &str,
+    context_limit: i64,
+    prev: Option<&AgentState>,
+    now: f64,
+    default_model: Option<&str>,
+) -> Option<AgentScan> {
+    let agent_dir = sessions_dir.join(session_id).join("agents").join(agent_id);
+    let sys_dir = agent_dir.join("system");
+    let traj = sys_dir.join("trajectory.jsonl");
+    if !traj.is_file() {
+        return None;
+    }
+    let meta = std::fs::metadata(&traj).ok()?;
+    let size = meta.len();
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(now);
+    let sess_dir = sessions_dir.join(session_id);
+
+    let had_prev = prev.is_some();
+    let mut state = prev.cloned().unwrap_or_default();
+    let prev_cum = state.cum;
+    let mut rewritten = false;
+    if had_prev && size < state.offset {
+        // trajectory 被客户端截断/重写：可能发生了上下文压缩（/compact 或自动摘要）
+        rewritten = true;
+        let keep_anomalies = std::mem::take(&mut state.anomalies);
+        state = AgentState::default();
+        state.anomalies = keep_anomalies;
+    }
+    let backfill = !had_prev || rewritten;
+
+    let mut new_turns: Vec<NewTurn> = Vec::new();
+    let mut new_messages: Vec<FtsMessage> = Vec::new();
+    let mut anomalies_before = state.anomalies.len();
+    let mut compact: Option<CompactEvent> = None;
+    let mut state_changed = rewritten;
+
+    if size > state.offset {
+        if let Ok(mut f) = std::fs::File::open(&traj) {
+            if f.seek(SeekFrom::Start(state.offset)).is_ok() {
+                let mut buf = Vec::new();
+                if f.read_to_end(&mut buf).is_ok() {
+                    if let Some(last_nl) = buf.iter().rposition(|b| *b == b'\n') {
+                        let chunk = &buf[..=last_nl];
+                        state.offset += chunk.len() as u64;
+                        state_changed = true;
+                        parse_chunk(
+                            &mut state,
+                            chunk,
+                            session_id,
+                            agent_id,
+                            now,
+                            mtime,
+                            backfill,
+                            default_model,
+                            &mut new_turns,
+                            &mut new_messages,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // 工具报错汇总到轮次（errored 标记）
+    for t in new_turns.iter_mut() {
+        if t.errored {
+            continue;
+        }
+        if state.errored_turns.contains(&t.seq) {
+            t.errored = true;
+            if !t.flags.contains(&"error".to_string()) {
+                t.flags.push("error".to_string());
+            }
+        }
+    }
+
+    // 压缩事件
+    if rewritten && prev_cum > 0 && state.cum < prev_cum {
+        let ev = CompactEvent {
+            id: 0,
+            session: session_id.to_string(),
+            ts: now,
+            from_tokens: prev_cum,
+            to_tokens: state.cum,
+            drop_tokens: prev_cum - state.cum,
+        };
+        state.anomalies.push(AnomalyEvent {
+            id: 0,
+            session_id: session_id.to_string(),
+            agent_id: agent_id.to_string(),
+            turn_seq: state.seq,
+            ts: now,
+            kind: "compact_drop".into(),
+            severity: "warn".into(),
+            summary: format!(
+                "上下文压缩：{} → {} tokens（↓{}）",
+                prev_cum, state.cum, prev_cum - state.cum
+            ),
+        });
+        compact = Some(ev);
+    }
+
+    // 异常列表裁剪
+    if state.anomalies.len() > MAX_ANOMALIES {
+        let drop_n = state.anomalies.len() - MAX_ANOMALIES;
+        state.anomalies.drain(0..drop_n);
+        anomalies_before = anomalies_before.saturating_sub(drop_n);
+    }
+    let anomalies: Vec<AnomalyEvent> = if state.anomalies.len() > anomalies_before {
+        state.anomalies[anomalies_before..].to_vec()
+    } else if rewritten || anomalies_before == 0 {
+        state.anomalies.clone()
+    } else {
+        Vec::new()
+    };
+
+    // ---------------- 组装 AgentInfo ----------------
+    let mut sys_files: Vec<SysFile> = Vec::new();
+    collect_files_recursive(&sys_dir, &agent_dir, &mut sys_files, &["trajectory.jsonl", "tool-results", "poll-monitors"]);
+    for extra in [sess_dir.join("board.md"), sess_dir.join("memory").join("MEMORY.md"), agent_dir.join("socket").join("findings.jsonl")] {
+        if let Ok(m) = std::fs::metadata(&extra) {
+            if m.is_file() && m.len() > 0 {
+                let rel = extra.strip_prefix(&sess_dir).unwrap_or(&extra).to_string_lossy().replace('\\', "/");
+                sys_files.push(SysFile { name: rel, bytes: m.len() as i64, est_tokens: est_tokens(&read_text_lossy(&extra)) });
+            }
+        }
+    }
+    let tool_result_files = collect_tool_result_files(&sys_dir);
+
+    let sys_tokens: i64 = sys_files.iter().map(|f| f.est_tokens).sum();
+    let context_tokens = state.cum + sys_tokens;
+    let context_pct = if context_limit > 0 {
+        Some(((context_tokens as f64) * 100.0 / context_limit as f64 * 10.0).round() / 10.0)
+    } else {
+        None
+    };
+
+    let mut tool_list: Vec<ToolStat> = state.tool_stats.values().cloned().collect();
+    tool_list.sort_by(|a, b| b.calls.cmp(&a.calls).then(b.arg_tokens.cmp(&a.arg_tokens)).then(a.name.cmp(&b.name)));
+
+    let total_calls: i64 = state.tool_stats.values().map(|s| s.calls).sum();
+    state.tool_calls = total_calls;
+
+    let info = AgentInfo {
+        agent: agent_id.to_string(),
+        session: session_id.to_string(),
+        traj_path: traj.to_string_lossy().to_string(),
+        last_active: fmt_local(mtime),
+        last_active_ts: mtime,
+        traj_bytes: size as i64,
+        assistant_turns: state.assistant_turns,
+        user_messages: state.user_messages,
+        tool_result_messages: state.tool_result_messages,
+        tool_calls: total_calls,
+        images: state.images,
+        model_out_tokens: state.model_out_tokens,
+        billed_input_tokens: state.billed_input_tokens,
+        conversation_tokens: state.cum,
+        context_tokens,
+        context_limit,
+        context_pct,
+        sys_files,
+        tool_result_files,
+        tool_stats: tool_list,
+        steps: state.steps.clone(),
+        cum_curve: state.cum_curve.clone(),
+        top_items: state.top_items.clone(),
+        timeline: state.timeline.clone(),
+        role_hint: role_hint_of(&[sys_dir.join("assignment.md"), agent_dir.join("assignment.md"), sess_dir.join("assignment.md")]),
+        model: default_model.map(|s| s.to_string()),
+        cost_cny: 0.0,
+    };
+
+    Some(AgentScan {
+        info,
+        state,
+        new_turns,
+        cleared_turns: rewritten,
+        new_messages,
+        anomalies,
+        compact,
+        rewritten,
+        state_changed,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_chunk(
+    state: &mut AgentState,
+    chunk: &[u8],
+    session_id: &str,
+    agent_id: &str,
+    now: f64,
+    mtime: f64,
+    backfill: bool,
+    default_model: Option<&str>,
+    new_turns: &mut Vec<NewTurn>,
+    new_messages: &mut Vec<FtsMessage>,
+) {
+    for line in chunk.split(|b| *b == b'\n') {
+        let line = match std::str::from_utf8(line) {
+            Ok(s) => s.trim(),
+            Err(_) => {
+                let lossy = String::from_utf8_lossy(line);
+                // 直接借用以 lossy 字符串解析比较麻烦，跳过非法 UTF-8 行即可
+                let t = lossy.trim();
+                if t.is_empty() {
+                    continue;
+                }
+                continue;
+            }
+        };
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(msg) = serde_json::from_str::<Value>(line) else { continue };
+
+        let idx = state.line_index;
+        state.line_index += 1;
+
+        let role = msg.get("role").and_then(|x| x.as_str()).unwrap_or("?").to_string();
+        let content_val = msg.get("content").unwrap_or(&Value::Null);
+        let text = value_text(content_val);
+        let tcalls: Vec<&Value> = msg
+            .get("tool_calls")
+            .and_then(|x| x.as_array())
+            .map(|a| a.iter().collect())
+            .unwrap_or_default();
+
+        let msg_tokens = est_tokens(&text);
+        let mut call_tokens: i64 = 0;
+        let mut names: Vec<String> = Vec::new();
+        let mut tool_counter: Vec<(String, i64)> = Vec::new();
+        let mut sig_parts: Vec<String> = Vec::new();
+
+        for tc in &tcalls {
+            let fn_obj = tc.get("function");
+            let name = fn_obj.and_then(|f| f.get("name")).and_then(|x| x.as_str()).unwrap_or("?").to_string();
+            let args_val = fn_obj.and_then(|f| f.get("arguments")).cloned().unwrap_or(Value::Null);
+            let args_txt = match &args_val {
+                Value::String(s) => s.clone(),
+                other => value_text(other),
+            };
+            let t = est_tokens(&args_txt);
+            call_tokens += t;
+            names.push(name.clone());
+            bump_counter(&mut tool_counter, &name);
+            sig_parts.push(format!("{}({})", name, truncate_chars(&args_txt, 160)));
+            let st = state.tool_stats.entry(name.clone()).or_insert_with(|| ToolStat { name: name.clone(), ..Default::default() });
+            st.calls += 1;
+            st.arg_tokens += t;
+            if let Some(id) = tc.get("id").and_then(|x| x.as_str()) {
+                if !id.is_empty() {
+                    state.tool_id_names.insert(id.to_string(), name.clone());
+                }
+            }
+        }
+        if state.tool_id_names.len() > 800 {
+            state.tool_id_names.clear();
+        }
+        if let Some(arr) = msg.get("image_link_list").and_then(|x| x.as_array()) {
+            state.images += arr.len() as i64;
+        }
+
+        let total = msg_tokens + call_tokens;
+        let cum_before = state.cum;
+        let mut turn_seq_for_fts = state.seq + 1;
+        let mut assistant_step_for_timeline: Option<i64> = None;
+
+        match role.as_str() {
+            "assistant" => {
+                state.seq += 1;
+                let turn_seq = state.seq;
+                turn_seq_for_fts = turn_seq;
+                assistant_step_for_timeline = Some(turn_seq);
+                state.assistant_turns += 1;
+                state.model_out_tokens += total;
+                state.billed_input_tokens += cum_before;
+
+                let mut flags: Vec<String> = Vec::new();
+                if state.prev_turn_in_tok > 1000 && cum_before < (state.prev_turn_in_tok as f64 * 0.6) as i64 {
+                    flags.push("compress".into());
+                }
+                let msg_sig: String = truncate_chars(&sig_parts.join(";"), 1000);
+                if !msg_sig.is_empty() {
+                    if state.last_call_sig == msg_sig {
+                        state.last_call_streak += 1;
+                    } else {
+                        state.last_call_sig = msg_sig;
+                        state.last_call_streak = 1;
+                    }
+                    if state.last_call_streak >= 3 && state.loop_flagged_turn != turn_seq {
+                        flags.push("loop".into());
+                        state.loop_flagged_turn = turn_seq;
+                        let first_name = names.first().cloned().unwrap_or_default();
+                        state.anomalies.push(AnomalyEvent {
+                            id: 0,
+                            session_id: session_id.to_string(),
+                            agent_id: agent_id.to_string(),
+                            turn_seq,
+                            ts: now,
+                            kind: "loop_suspect".into(),
+                            severity: "alert".into(),
+                            summary: format!(
+                                "疑似工具死循环：连续 {} 轮重复调用 {}（{}）",
+                                state.last_call_streak,
+                                first_name,
+                                truncate_chars(&sig_parts.first().cloned().unwrap_or_default(), 60)
+                            ),
+                        });
+                    }
+                } else {
+                    state.last_call_sig.clear();
+                    state.last_call_streak = 0;
+                }
+                if text.trim().is_empty() && names.is_empty() {
+                    state.anomalies.push(AnomalyEvent {
+                        id: 0,
+                        session_id: session_id.to_string(),
+                        agent_id: agent_id.to_string(),
+                        turn_seq,
+                        ts: now,
+                        kind: "empty_reply".into(),
+                        severity: "warn".into(),
+                        summary: format!("第 {} 轮模型返回空回复", turn_seq),
+                    });
+                }
+                let cache_explicit = extract_cache_tokens(&msg);
+                let summary = {
+                    let p = preview(&text, 84);
+                    if !p.is_empty() {
+                        p
+                    } else if !names.is_empty() {
+                        format!("调用工具 {}", names.join("、"))
+                    } else {
+                        "（空回复）".to_string()
+                    }
+                };
+                let turn_ts = if backfill { mtime } else { now };
+                new_turns.push(NewTurn {
+                    seq: turn_seq,
+                    ts: turn_ts,
+                    in_tok: cum_before,
+                    out_tok: total,
+                    cache_in_tok: cache_explicit.unwrap_or(0),
+                    cache_explicit: cache_explicit.is_some(),
+                    tools: names.len() as i64,
+                    tool_list: tool_counter.clone(),
+                    summary,
+                    flags,
+                    model: default_model.map(|s| s.to_string()),
+                    errored: false,
+                });
+                state.prev_turn_in_tok = cum_before;
+
+                state.steps.push(StepPoint {
+                    step: state.assistant_turns,
+                    assistant_tokens: total,
+                    tool_tokens: 0,
+                    cum: cum_before + total,
+                });
+                if state.steps.len() > MAX_STEPS {
+                    let drop_n = state.steps.len() - MAX_STEPS;
+                    state.steps.drain(0..drop_n);
+                }
+            }
+            "tool" => {
+                turn_seq_for_fts = state.seq.max(1);
+                state.tool_result_messages += 1;
+                let tcid = msg.get("tool_call_id").and_then(|x| x.as_str()).unwrap_or("");
+                if let Some(name) = state.tool_id_names.get(tcid).cloned() {
+                    if let Some(st) = state.tool_stats.get_mut(&name) {
+                        st.result_tokens += total;
+                    }
+                }
+                if is_tool_error(&text) {
+                    state.anomalies.push(AnomalyEvent {
+                        id: 0,
+                        session_id: session_id.to_string(),
+                        agent_id: agent_id.to_string(),
+                        turn_seq: state.seq,
+                        ts: now,
+                        kind: "tool_error".into(),
+                        severity: "warn".into(),
+                        summary: format!("工具报错：{}", preview(&text, 90)),
+                    });
+                    state.errored_turns.push(state.seq);
+                    if state.errored_turns.len() > MAX_ERRORED_TURNS {
+                        let drop_n = state.errored_turns.len() - MAX_ERRORED_TURNS;
+                        state.errored_turns.drain(0..drop_n);
+                    }
+                }
+                if let Some(last) = state.steps.last_mut() {
+                    last.tool_tokens += total;
+                    last.cum = cum_before + total;
+                }
+            }
+            "user" => {
+                state.user_messages += 1;
+            }
+            _ => {}
+        }
+
+        state.cum += total;
+        state.cum_curve.push(state.cum);
+        if state.cum_curve.len() > MAX_CUM_CURVE {
+            // 抽取式降采样：保留偶数位与最后一位
+            let last_val = *state.cum_curve.last().unwrap();
+            let mut sampled: Vec<i64> = state.cum_curve.iter().step_by(2).cloned().collect();
+            if sampled.last() != Some(&last_val) {
+                sampled.push(last_val);
+            }
+            state.cum_curve = sampled;
+        }
+
+        let preview_txt = if !text.is_empty() {
+            preview(&text, 90)
+        } else {
+            preview(&format!("[tool_calls] {}", names.join(",")), 90)
+        };
+        state.timeline.push(TimelineEntry {
+            step: assistant_step_for_timeline,
+            index: idx,
+            role: role.clone(),
+            tokens: total,
+            cum_tokens: state.cum,
+            tools: names.clone(),
+            preview: preview_txt.clone(),
+        });
+        if state.timeline.len() > MAX_TIMELINE {
+            let drop_n = state.timeline.len() - MAX_TIMELINE;
+            state.timeline.drain(0..drop_n);
+        }
+        if total > 0 {
+            let label = if names.is_empty() {
+                format!("#{} {}", idx, role)
+            } else {
+                format!("#{} {} · {}", idx, role, names.join(","))
+            };
+            state.top_items.push(TopItem {
+                label,
+                role: role.clone(),
+                tokens: total,
+                preview: preview_txt,
+                index: idx,
+            });
+            state.top_items.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+            state.top_items.truncate(MAX_TOP_ITEMS);
+        }
+
+        // FTS 消息（内容截断，避免历史库过度膨胀）
+        let fts_content = if text.trim().is_empty() {
+            if names.is_empty() {
+                String::new()
+            } else {
+                format!("[tool_calls] {}", names.join(" "))
+            }
+        } else {
+            truncate_chars(&text, MAX_FTS_CONTENT)
+        };
+        if !fts_content.is_empty() || !names.is_empty() {
+            new_messages.push(FtsMessage {
+                session_id: session_id.to_string(),
+                agent_id: agent_id.to_string(),
+                turn_seq: turn_seq_for_fts,
+                role,
+                tools: names.join(","),
+                content: fts_content,
+            });
+        }
+    }
+}
+
+/// 列出 `.sessions/<sid>/agents/<aid>` 的全部 agent 目录
+pub fn discover_agents(sessions_dir: &Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(sessions_dir) else { return out };
+    let mut sessions: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    sessions.sort();
+    for sess in sessions {
+        let agents_root = sess.join("agents");
+        let Ok(rd2) = std::fs::read_dir(&agents_root) else { continue };
+        let mut agents: Vec<PathBuf> = rd2.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        agents.sort();
+        let sid = sess.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        if sid.is_empty() {
+            continue;
+        }
+        for a in agents {
+            let aid = a.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+            if !aid.is_empty() {
+                out.push((sid.clone(), aid));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("dounai_sess_test_{}_{}", tag, std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn write_traj(root: &Path, sid: &str, aid: &str, lines: &[Value]) -> PathBuf {
+        let sys = root.join(sid).join("agents").join(aid).join("system");
+        fs::create_dir_all(&sys).unwrap();
+        let path = sys.join("trajectory.jsonl");
+        let body: Vec<String> = lines.iter().map(|v| v.to_string()).collect();
+        fs::write(&path, body.join("\n") + "\n").unwrap();
+        path
+    }
+
+    fn append_lines(path: &Path, lines: &[Value]) {
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new().append(true).open(path).unwrap();
+        for v in lines {
+            writeln!(f, "{}", v).unwrap();
+        }
+    }
+
+    #[test]
+    fn parses_incrementally_and_counts_tokens() {
+        let root = tmp_dir("inc");
+        let sid = "s1";
+        let aid = "main";
+        let traj = write_traj(
+            &root,
+            sid,
+            aid,
+            &[
+                serde_json::json!({"role":"user","content":"你好，帮我检查标定逻辑"}),
+                serde_json::json!({"role":"assistant","content":"好的，我先读取文件","tool_calls":[{"id":"t1","type":"function","function":{"name":"read_file","arguments":{"path":"a.txt"}}}]}),
+                serde_json::json!({"role":"tool","tool_call_id":"t1","content":"文件内容 A"}),
+            ],
+        );
+        // 额外系统文件 & 大文件
+        let sys = root.join(sid).join("agents").join(aid).join("system");
+        fs::write(sys.join("assignment.md"), "# 检查标定逻辑\n更多说明").unwrap();
+        fs::create_dir_all(sys.join("tool-results")).unwrap();
+        fs::write(sys.join("tool-results").join("diff_041.txt"), "x".repeat(4000)).unwrap();
+        fs::create_dir_all(root.join(sid).join("memory")).unwrap();
+        fs::write(root.join(sid).join("memory").join("MEMORY.md"), "记忆文件内容").unwrap();
+
+        let s1 = scan_agent(&root, sid, aid, 300000, None, 1000.0, Some("DeepSeek V4.1 Flash")).unwrap();
+        assert_eq!(s1.info.assistant_turns, 1);
+        assert_eq!(s1.info.user_messages, 1);
+        assert_eq!(s1.info.tool_result_messages, 1);
+        assert_eq!(s1.info.tool_calls, 1);
+        assert_eq!(s1.new_turns.len(), 1);
+        let t1 = &s1.new_turns[0];
+        assert_eq!(t1.seq, 1);
+        assert!(t1.in_tok > 0, "in_tok = cum before assistant msg (user msg tokens)");
+        assert!(t1.out_tok > 0);
+        assert_eq!(t1.tool_list, vec![("read_file".to_string(), 1)]);
+        assert_eq!(s1.info.tool_stats.len(), 1);
+        assert_eq!(s1.info.tool_stats[0].calls, 1);
+        assert!(s1.info.tool_stats[0].result_tokens > 0);
+        assert!(s1.info.context_tokens > s1.info.conversation_tokens); // 含系统文件
+        assert!(s1.info.sys_files.iter().any(|f| f.name.contains("MEMORY.md")));
+        assert_eq!(s1.info.tool_result_files.len(), 1);
+        assert!(s1.info.tool_result_files[0].est_tokens >= 1000);
+        assert!(s1.info.role_hint.contains("检查标定逻辑"));
+        // FTS 消息：user + assistant + tool = 3
+        assert_eq!(s1.new_messages.len(), 3);
+        assert_eq!(s1.new_messages[1].turn_seq, 1);
+        assert_eq!(s1.new_messages[1].tools, "read_file");
+        assert_eq!(s1.new_messages[2].turn_seq, 1);
+
+        // 追加第二轮：只应解析新增行
+        append_lines(
+            &traj,
+            &[
+                serde_json::json!({"role":"assistant","content":"第二轮回复","tool_calls":[]}),
+                serde_json::json!({"role":"user","content":"继续"}),
+            ],
+        );
+        let s2 = scan_agent(&root, sid, aid, 300000, Some(&s1.state), 2000.0, Some("DeepSeek V4.1 Flash")).unwrap();
+        assert_eq!(s2.new_turns.len(), 1);
+        assert_eq!(s2.new_turns[0].seq, 2);
+        assert_eq!(s2.new_turns[0].in_tok, s1.state.cum);
+        assert_eq!(s2.info.assistant_turns, 2);
+        assert_eq!(s2.info.user_messages, 2);
+        assert!(!s2.rewritten);
+        // 无变化时：不产生新轮次/新消息
+        let s3 = scan_agent(&root, sid, aid, 300000, Some(&s2.state), 3000.0, Some("DeepSeek V4.1 Flash")).unwrap();
+        assert!(s3.new_turns.is_empty());
+        assert!(s3.new_messages.is_empty());
+        assert!(!s3.state_changed);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detects_loop_error_empty_and_compact() {
+        let root = tmp_dir("anom");
+        let sid = "s2";
+        let aid = "a1";
+        let call = serde_json::json!({"role":"assistant","content":"","tool_calls":[{"id":"x","type":"function","function":{"name":"run_terminal","arguments":{"cmd":"pytest"}}}]});
+        let traj = write_traj(
+            &root,
+            sid,
+            aid,
+            &[
+                call.clone(),
+                serde_json::json!({"role":"tool","tool_call_id":"x","content":"Exit code 1\nstdout: failed"}),
+                call.clone(),
+                call.clone(),
+                serde_json::json!({"role":"assistant","content":""}),
+            ],
+        );
+        let s1 = scan_agent(&root, sid, aid, 100000, None, 100.0, None).unwrap();
+        assert_eq!(s1.info.assistant_turns, 4);
+        let kinds: Vec<&str> = s1.anomalies.iter().map(|a| a.kind.as_str()).collect();
+        assert!(kinds.contains(&"tool_error"), "kinds={:?}", kinds);
+        assert!(kinds.contains(&"loop_suspect"), "kinds={:?}", kinds);
+        assert!(kinds.contains(&"empty_reply"), "kinds={:?}", kinds);
+        // 第 3 轮（连续第三次同样的工具调用）应带 loop 标记
+        let turn3 = s1.new_turns.iter().find(|t| t.seq == 3).unwrap();
+        assert!(turn3.flags.contains(&"loop".to_string()));
+        // 第 1 轮的工具报错应回填 errored
+        let turn1 = s1.new_turns.iter().find(|t| t.seq == 1).unwrap();
+        assert!(turn1.errored);
+        assert!(turn1.flags.contains(&"error".to_string()));
+
+        // 重写为更短的内容 → 触发 compact 检测
+        let old_cum = s1.state.cum;
+        let short = vec![
+            serde_json::json!({"role":"user","content":"总结一下"}),
+            serde_json::json!({"role":"assistant","content":"已压缩后的结论"}),
+        ];
+        let body: Vec<String> = short.iter().map(|v| v.to_string()).collect();
+        fs::write(&traj, body.join("\n") + "\n").unwrap();
+        let s2 = scan_agent(&root, sid, aid, 100000, Some(&s1.state), 200.0, None).unwrap();
+        assert!(s2.rewritten);
+        assert!(s2.cleared_turns);
+        let ev = s2.compact.expect("compact event");
+        assert_eq!(ev.from_tokens, old_cum);
+        assert_eq!(ev.to_tokens, s2.state.cum);
+        assert_eq!(ev.drop_tokens, old_cum - s2.state.cum);
+        assert!(s2.anomalies.iter().any(|a| a.kind == "compact_drop"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn extract_cache_tokens_reads_explicit_fields() {
+        let msg = serde_json::json!({"role":"assistant","content":"x","cache_read_input_tokens": 123});
+        assert_eq!(extract_cache_tokens(&msg), Some(123));
+        let msg2 = serde_json::json!({"role":"assistant","content":"x","usage": {"cached_tokens": 55}});
+        assert_eq!(extract_cache_tokens(&msg2), Some(55));
+        let msg3 = serde_json::json!({"role":"assistant","content":"x"});
+        assert_eq!(extract_cache_tokens(&msg3), None);
+    }
+
+    #[test]
+    fn tool_error_heuristics() {
+        assert!(is_tool_error("Exit code 1\nsomething"));
+        assert!(!is_tool_error("Exit code 0\nall good"));
+        assert!(is_tool_error("Traceback (most recent call last):\n ..."));
+        assert!(is_tool_error("{\"isError\":true,\"content\":[]}"));
+        assert!(is_tool_error("Error: file not found"));
+        assert!(!is_tool_error("Command 'ls' exited with code 0. stdout: ok"));
+        // 回归：长中文输出（>400 字节）不得因非字符边界切片 panic
+        assert!(!is_tool_error(&format!("Exit code 0\n{}", "输出数据 ".repeat(200))));
+    }
+}

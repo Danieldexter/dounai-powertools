@@ -1,0 +1,245 @@
+//! `settings.json` 读写 + 补丁式更新（带白名单校验）。
+
+use crate::types::UserSettings;
+use serde_json::Value;
+use std::path::Path;
+
+pub fn load_settings(path: &Path) -> UserSettings {
+    if let Ok(raw) = std::fs::read_to_string(path) {
+        if let Ok(s) = serde_json::from_str::<UserSettings>(&raw) {
+            return sanitize(s);
+        }
+    }
+    UserSettings::default()
+}
+
+pub fn save_settings(path: &Path, s: &UserSettings) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let raw = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
+    std::fs::write(path, raw).map_err(|e| e.to_string())
+}
+
+pub fn sanitize(mut s: UserSettings) -> UserSettings {
+    if !matches!(s.theme.as_str(), "warm" | "porcelain" | "obsidian") {
+        s.theme = "warm".into();
+    }
+    if !matches!(s.collapsed_form.as_str(), "pet" | "pill" | "dock") {
+        s.collapsed_form = "pet".into();
+    }
+    if !matches!(s.billing_mode.as_str(), "auto" | "peak" | "custom" | "free") {
+        s.billing_mode = "auto".into();
+    }
+    if !matches!(s.density.as_str(), "comfortable" | "compact") {
+        s.density = "comfortable".into();
+    }
+    if !matches!(s.dock_edge.as_str(), "left" | "right") {
+        s.dock_edge = "right".into();
+    }
+    for v in [&mut s.daily_budget, &mut s.monthly_budget, &mut s.quota_h5_budget, &mut s.quota_week_budget, &mut s.billing_multiplier] {
+        if !v.is_finite() || *v < 0.0 {
+            *v = 0.0;
+        }
+    }
+    if s.daily_budget == 0.0 && s.theme.is_empty() {
+        s.daily_budget = 20.0;
+    }
+    s.cache_hit_rate = s.cache_hit_rate.clamp(0.0, 0.99);
+    if s.context_limit < 1000 {
+        s.context_limit = 300000;
+    }
+    if s.hotkey_panel.trim().is_empty() {
+        s.hotkey_panel = "Alt+Shift+P".into();
+    }
+    if s.hotkey_pet_click_through.trim().is_empty() {
+        s.hotkey_pet_click_through = "Alt+Shift+W".into();
+    }
+    s
+}
+
+/// 应用设置补丁（只接受已知字段并校验类型）；返回被更新的字段名列表
+pub fn apply_patch(s: &mut UserSettings, patch: &Value) -> Result<Vec<String>, String> {
+    let obj = patch.as_object().ok_or_else(|| "settings patch 必须是 JSON 对象".to_string())?;
+    let mut applied: Vec<String> = Vec::new();
+
+    let f64_of = |v: &Value| -> Option<f64> { v.as_f64().or_else(|| v.as_i64().map(|i| i as f64)) };
+    let bool_of = |v: &Value| -> Option<bool> { v.as_bool() };
+
+    for (k, v) in obj {
+        match k.as_str() {
+            "theme" => {
+                if let Some(x) = v.as_str() {
+                    if matches!(x, "warm" | "porcelain" | "obsidian") {
+                        s.theme = x.into();
+                        applied.push(k.clone());
+                    }
+                }
+            }
+            "collapsed_form" => {
+                if let Some(x) = v.as_str() {
+                    if matches!(x, "pet" | "pill" | "dock") {
+                        s.collapsed_form = x.into();
+                        applied.push(k.clone());
+                    }
+                }
+            }
+            "billing_mode" => {
+                if let Some(x) = v.as_str() {
+                    if matches!(x, "auto" | "peak" | "custom" | "free") {
+                        s.billing_mode = x.into();
+                        applied.push(k.clone());
+                    }
+                }
+            }
+            "density" => {
+                if let Some(x) = v.as_str() {
+                    if matches!(x, "comfortable" | "compact") {
+                        s.density = x.into();
+                        applied.push(k.clone());
+                    }
+                }
+            }
+            "dock_edge" => {
+                if let Some(x) = v.as_str() {
+                    if matches!(x, "left" | "right") {
+                        s.dock_edge = x.into();
+                        applied.push(k.clone());
+                    }
+                }
+            }
+            "daily_budget" | "monthly_budget" | "quota_h5_budget" | "quota_week_budget" | "billing_multiplier" => {
+                if let Some(x) = f64_of(v) {
+                    let x = x.max(0.0);
+                    match k.as_str() {
+                        "daily_budget" => s.daily_budget = x,
+                        "monthly_budget" => s.monthly_budget = x,
+                        "quota_h5_budget" => s.quota_h5_budget = x,
+                        "quota_week_budget" => s.quota_week_budget = x,
+                        _ => s.billing_multiplier = x,
+                    }
+                    applied.push(k.clone());
+                }
+            }
+            "cache_hit_rate" => {
+                if let Some(x) = f64_of(v) {
+                    s.cache_hit_rate = x.clamp(0.0, 0.99);
+                    applied.push(k.clone());
+                }
+            }
+            "context_limit" => {
+                if let Some(x) = f64_of(v) {
+                    if x >= 1000.0 {
+                        s.context_limit = x as i64;
+                        applied.push(k.clone());
+                    }
+                }
+            }
+            "budget_notify" | "follow_doubao" | "acrylic" | "estimate_cache_hit" | "pet_roam"
+            | "pet_click_through" | "pet_click_open" | "always_on_top" | "auto_start" => {
+                if let Some(x) = bool_of(v) {
+                    match k.as_str() {
+                        "budget_notify" => s.budget_notify = x,
+                        "follow_doubao" => s.follow_doubao = x,
+                        "acrylic" => s.acrylic = x,
+                        "estimate_cache_hit" => s.estimate_cache_hit = x,
+                        "pet_roam" => s.pet_roam = x,
+                        "pet_click_through" => s.pet_click_through = x,
+                        "pet_click_open" => s.pet_click_open = x,
+                        "always_on_top" => s.always_on_top = x,
+                        "auto_start" => s.auto_start = x,
+                        _ => {}
+                    }
+                    applied.push(k.clone());
+                }
+            }
+            "pinned_session" | "model_override" => {
+                let val: Option<String> = match v {
+                    Value::Null => None,
+                    Value::String(x) if x.trim().is_empty() => None,
+                    Value::String(x) => Some(x.trim().to_string()),
+                    _ => continue,
+                };
+                if k == "pinned_session" {
+                    s.pinned_session = val;
+                } else {
+                    s.model_override = val;
+                }
+                applied.push(k.clone());
+            }
+            "hotkey_panel" | "hotkey_pet_click_through" | "display" => {
+                if let Some(x) = v.as_str() {
+                    if !x.trim().is_empty() {
+                        match k.as_str() {
+                            "hotkey_panel" => s.hotkey_panel = x.trim().to_string(),
+                            "hotkey_pet_click_through" => s.hotkey_pet_click_through = x.trim().to_string(),
+                            _ => s.display = x.trim().to_string(),
+                        }
+                        applied.push(k.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(applied)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn apply_patch_validates_types() {
+        let mut s = UserSettings::default();
+        let applied = apply_patch(
+            &mut s,
+            &json!({
+                "theme": "obsidian",
+                "daily_budget": 50,
+                "billing_mode": "custom",
+                "billing_multiplier": 0.3,
+                "unknown_key": 1,
+                "theme_bad": "x",
+                "pinned_session": "38461026501741058",
+                "estimate_cache_hit": false,
+                "cache_hit_rate": 2.0
+            }),
+        )
+        .unwrap();
+        assert!(applied.contains(&"theme".to_string()));
+        assert!(!applied.contains(&"unknown_key".to_string()));
+        assert_eq!(s.theme, "obsidian");
+        assert_eq!(s.daily_budget, 50.0);
+        assert_eq!(s.billing_mode, "custom");
+        assert_eq!(s.pinned_session.as_deref(), Some("38461026501741058"));
+        assert!(!s.estimate_cache_hit);
+        assert_eq!(s.cache_hit_rate, 0.99);
+        // 非法枚举值被忽略
+        let mut s2 = UserSettings::default();
+        apply_patch(&mut s2, &json!({"theme": "neon", "collapsed_form": "hologram"})).unwrap();
+        assert_eq!(s2.theme, "warm");
+        assert_eq!(s2.collapsed_form, "pet");
+        // 解除固定
+        apply_patch(&mut s, &json!({"pinned_session": null})).unwrap();
+        assert!(s.pinned_session.is_none());
+    }
+
+    #[test]
+    fn load_save_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("dounai_settings_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let mut s = load_settings(&path);
+        assert_eq!(s.theme, "warm");
+        s.theme = "porcelain".into();
+        s.daily_budget = 30.0;
+        save_settings(&path, &s).unwrap();
+        let s2 = load_settings(&path);
+        assert_eq!(s2.theme, "porcelain");
+        assert_eq!(s2.daily_budget, 30.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

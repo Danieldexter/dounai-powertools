@@ -1,0 +1,56 @@
+[workspace]
+members = ["core"]
+resolver = "2"
+
+[package]
+name = "dounai-powertools"
+version = "2.0.0"
+edition = "2021"
+description = "Doubao Powertools v2 — 豆包工作本地用量 / 上下文监控桌面端（Tauri v2）"
+authors = ["Danieldexter"]
+default-run = "dounai-powertools"
+
+[lib]
+name = "dounai_powertools_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# 默认内嵌 dist/ 前端资源（生产模式）；`cargo build --release` 与 `tauri build` 都走 custom-protocol
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[[bin]]
+name = "dounai-powertools"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+dounai-core = { path = "core" }
+tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-autostart = "2"
+notify = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+window-vibrancy = "0.6"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.58", features = [
+  "Win32_Foundation",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_System_Threading",
+  "Win32_System_ProcessStatus",
+] }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
