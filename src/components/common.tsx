@@ -34,7 +34,7 @@ export function segColorVar(key: string): string {
   }
 }
 
-/** 迷你速度火花线（tok/s 随 30 分钟采样变化） */
+/** 迷你速度火花线（TPS = tokens/s 随 30 分钟采样变化） */
 export function Sparkline({
   points,
   max,

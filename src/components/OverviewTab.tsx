@@ -27,6 +27,9 @@ export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
   const budgetColorVar = barPct === null ? 'jade' : barPct >= 100 ? 'coral' : barPct >= 80 ? 'amber' : 'jade';
   const progressCls = budgetColorVar === 'coral' ? 'progress progress--coral' : budgetColorVar === 'amber' ? 'progress progress--amber' : 'progress progress--jade';
   const cacheSavingPct = cost.today_cny + cost.today_saved_cny > 0 ? cost.today_saved_cny / (cost.today_cny + cost.today_saved_cny) : null;
+  const lastActiveTps = [...speed.sparkline].reverse().find((p) => p.v > 0)?.v ?? 0;
+  const tpsLive = speed.tok_s > 0;
+  const tps = tpsLive ? speed.tok_s : lastActiveTps;
 
   const toolStats = (session?.tool_stats ?? []).slice(0, 5);
   const toolMax = Math.max(...toolStats.map((t) => t.calls), 1);
@@ -148,13 +151,17 @@ export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
               </span>
             </div>
             <div className="row-between gap-5">
-              <span className="tiny row gap-3" style={{ color: 'rgb(var(--jade-rgb))', fontWeight: 600, whiteSpace: 'nowrap', flex: 'none' }}>
-                <Gauge size={11} /> 速度
+              <span
+                className="tiny row gap-3"
+                style={{ color: 'rgb(var(--jade-rgb))', fontWeight: 600, whiteSpace: 'nowrap', flex: 'none' }}
+                title="TPS = tokens per second（输出 tokens/秒）；实时取近 120s，空闲显示最近一次生成速度"
+              >
+                <Gauge size={11} /> TPS
               </span>
-              <span className="row gap-4" style={{ whiteSpace: 'nowrap', flex: 'none' }}>
+              <span className="row gap-4" style={{ whiteSpace: 'nowrap', flex: 'none' }} title={tpsLive ? '近 120 秒输出速度' : '最近一次生成速度'}>
                 <Sparkline points={speed.sparkline} max={speed.spark_max} width={46} height={14} />
                 <span className="mono tiny" style={{ fontWeight: 700 }}>
-                  {speed.tok_s > 0 ? `${speed.tok_s.toFixed(1)} tok/s` : '—'}
+                  {tps > 0 ? `${tps.toFixed(1)} TPS` : '—'}
                 </span>
               </span>
             </div>

@@ -32,6 +32,7 @@ import {
   ArrowDownRight,
   LoaderCircle,
   FolderOpen,
+  Zap,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { AgentInfo, AgentSummary, ContextAuditReport, MdExportOptions, RangeKey, SearchHit, SnapshotPayload, ThemeName, TurnRow } from '../types';
@@ -40,7 +41,7 @@ import { activeSessionIdOf, dashboardSessionIdOf, usePowertoolsStore } from '../
 import { getAgentDetail, getContextAudit, getSubagents, isTauri, searchHistory, setWindowMode } from '../lib/api';
 import { anomalyLabel, compactTok, flagLabel, fmtClock, fmtDateTime, fmtInt, fmtMultiplier, fmtPoints, money, parseHighlight, pct, pointsOf, relTime, roleLabel, sessionLabel } from '../lib/format';
 import { PetAvatar, derivePetState } from '../components/PetRig';
-import { PrismBar, Ring, ToastHost } from '../components/common';
+import { PrismBar, Ring, Sparkline, ToastHost } from '../components/common';
 import { ContextBreakdownCard } from '../components/ContextBreakdownCard';
 import { BarChart, Heatmap } from '../components/TrendCharts';
 import { ModelCompareCard } from '../components/ModelCompareCard';
@@ -84,6 +85,7 @@ function Kpi({
   sub,
   extra,
   tone = 'accent',
+  hint,
 }: {
   icon: ReactNode;
   label: string;
@@ -91,9 +93,10 @@ function Kpi({
   sub?: ReactNode;
   extra?: ReactNode;
   tone?: 'accent' | 'jade' | 'amber' | 'coral';
+  hint?: string;
 }) {
   return (
-    <div className="glass-card" style={{ padding: '13px 14px', display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0 }}>
+    <div className="glass-card" title={hint} style={{ padding: '13px 14px', display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0 }}>
       <div className="row gap-6">
         <span
           style={{
@@ -349,6 +352,11 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
   const planTone: 'accent' | 'jade' | 'amber' | 'coral' =
     planPct === null ? 'accent' : planPct >= 100 ? 'coral' : planPct >= 80 ? 'amber' : 'jade';
   const planRemain = Math.max(0, planQuota - monthPts);
+  const lastActiveTps = [...snapshot.speed.sparkline].reverse().find((p) => p.v > 0)?.v ?? 0;
+  const tpsLive = snapshot.speed.tok_s > 0;
+  const tps = tpsLive ? snapshot.speed.tok_s : lastActiveTps;
+  const tpsPeak = snapshot.speed.spark_max;
+  const tpsWindow = snapshot.speed.window_s;
   const ctx = session?.context ?? null;
   const limit = agent?.context_limit ?? settings.context_limit ?? 300000;
   const cum = agent?.cum_curve?.length ? agent.cum_curve : ctx ? [0, ctx.used] : [];
@@ -358,8 +366,8 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      {/* 4 卡 KPI */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10 }}>
+      {/* 5 卡 KPI */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 10 }}>
         <Kpi
           icon={<Wallet size={13} />}
           label="今日消耗"
@@ -427,7 +435,43 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
               ≈ {money(cost.session_cny, pricing)} · {session?.turns ?? 0} 轮 · {session?.tool_calls ?? 0} 工具 · 输出 {compactTok(session?.out_tokens ?? 0)} tok
             </>
           }
-          extra={<span className="tiny t-muted">燃烧速率 {fmtPoints(burnPts)} 点/h · 速度 {snapshot.speed.tok_s.toFixed(1)} tok/s</span>}
+          extra={<span className="tiny t-muted">燃烧速率 {fmtPoints(burnPts)} 点/h</span>}
+        />
+        <Kpi
+          icon={<Zap size={13} />}
+          label="输出速度"
+          hint="TPS = tokens per second（输出 tokens/秒）；实时值取近 120 秒，空闲时显示最近一次生成速度"
+          value={
+            tps > 0 ? (
+              <>
+                {tps.toFixed(1)} <span style={{ fontSize: '0.78rem', fontWeight: 600 }} className="t-muted">TPS</span>
+              </>
+            ) : (
+              '—'
+            )
+          }
+          tone="jade"
+          sub={
+            tps > 0 ? (
+              tpsLive ? (
+                <>近 {tpsWindow || 120}s · 输出 {compactTok(snapshot.speed.out_tokens)} tok</>
+              ) : (
+                <>最近生成 · 峰值 {tpsPeak.toFixed(1)} TPS</>
+              )
+            ) : (
+              '近 2 分钟空闲无输出'
+            )
+          }
+          extra={
+            tpsPeak > 0 ? (
+              <span className="row gap-6" style={{ alignItems: 'center', minWidth: 0 }}>
+                <Sparkline points={snapshot.speed.sparkline} max={Math.max(tpsPeak, 1)} width={58} height={14} />
+                <span className="tiny t-muted" style={{ whiteSpace: 'nowrap' }}>峰值 {tpsPeak.toFixed(1)} TPS</span>
+              </span>
+            ) : (
+              <span className="tiny t-muted">暂无速度采样</span>
+            )
+          }
         />
         <Kpi
           icon={<Gauge size={13} />}

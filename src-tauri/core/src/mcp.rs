@@ -395,6 +395,21 @@ impl<'a> McpServer<'a> {
             pts(week_cost),
             pts(c.session_cny)
         ));
+        let live_tps = snap.speed.tok_s;
+        let last_tps = snap.speed.sparkline.iter().rev().find(|p| p.v > 0.0).map(|p| p.v).unwrap_or(0.0);
+        let tps = if live_tps > 0.0 { live_tps } else { last_tps };
+        if tps > 0.0 {
+            if live_tps > 0.0 {
+                out.push_str(&format!(
+                    "输出速度：{:.1} TPS（近 {}s · 输出 {} tok · 峰值 {:.1} TPS）\n",
+                    tps, snap.speed.window_s, snap.speed.out_tokens, snap.speed.spark_max
+                ));
+            } else {
+                out.push_str(&format!("输出速度：{:.1} TPS（最近一次生成 · 峰值 {:.1} TPS）\n", tps, snap.speed.spark_max));
+            }
+        } else {
+            out.push_str("输出速度：空闲（暂无速度采样）\n");
+        }
         out.push_str(&format!(
             "今日：{} 轮 · 缓存省费 ¥{:.4} · 估算缓存命中率 {}% · 当前模型 {}（{}x）\n",
             c.today_turns,
