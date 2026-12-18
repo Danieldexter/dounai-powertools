@@ -358,7 +358,7 @@ export function ProjectsView({ snapshot }: { snapshot: SnapshotPayload }) {
   };
 
   return (
-    <div style={{ maxWidth: 1280, display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <div style={{ width: '100%', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div className="row-between gap-8" style={{ alignItems: 'flex-end' }}>
         <div style={{ minWidth: 0 }}>
           <div className="row gap-8">
@@ -372,7 +372,7 @@ export function ProjectsView({ snapshot }: { snapshot: SnapshotPayload }) {
         <span className="tiny t-muted" style={{ flex: 'none' }}>最近刷新 {snapshot.generated_at}</span>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 10 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10 }}>
         <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0 }}>
           <div className="row gap-6 tiny t-muted"><FolderOpen size={13} className="t-accent" /> 项目数</div>
           <div style={{ marginTop: 6, display: 'flex', alignItems: 'baseline', gap: 6 }}>
@@ -442,7 +442,7 @@ export function ProjectsView({ snapshot }: { snapshot: SnapshotPayload }) {
               </div>
             )}
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 8 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 8 }}>
               <div className="glass-inset" style={{ padding: '7px 10px', minWidth: 0 }}>
                 <div className="tiny t-muted">会话 / 轮次</div>
                 <div style={{ fontWeight: 700, fontSize: '0.94rem', marginTop: 2 }}>{r.session_count} 个 · {fmtInt(r.turns)} 轮</div>

@@ -9,7 +9,7 @@
   color: rgb(var(--ink-rgb));
   border-radius: var(--shell-radius, 22px);
   border: 1px solid var(--rim-edge);
-  background: rgb(var(--surface-rgb) / var(--glass-alpha, 0.7));
+  background: rgb(var(--surface-rgb) / var(--glass-alpha, 0.88));
   -webkit-backdrop-filter: blur(var(--glass-blur, 26px)) saturate(1.6);
   backdrop-filter: blur(var(--glass-blur, 26px)) saturate(1.6);
   box-shadow:

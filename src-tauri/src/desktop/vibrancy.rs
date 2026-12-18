@@ -38,6 +38,30 @@ pub fn corner_radius(label: &str) -> Option<f64> {
     }
 }
 
+#[cfg(target_os = "windows")]
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmSetWindowAttribute(hwnd: *mut core::ffi::c_void, attr: u32, pv: *const core::ffi::c_void, cb: u32) -> i32;
+}
+
+/// Windows 11 原生圆角：Acrylic 材质由 DWM 绘制，不跟随 CSS border-radius / SetWindowRgn，
+/// 会在四角露出直角虚影。设置 DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND 让系统把整个窗口
+/// （包含 Acrylic 背景）裁成圆角；Windows 10 不支持时忽略，继续走 SetWindowRgn 兜底。
+#[cfg(target_os = "windows")]
+fn prefer_round_corners(hwnd_ptr: *mut core::ffi::c_void) {
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_ROUND: i32 = 2;
+    let pref = DWMWCP_ROUND;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd_ptr,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &pref as *const i32 as *const core::ffi::c_void,
+            core::mem::size_of::<i32>() as u32,
+        );
+    }
+}
+
 /// Windows 下 Acrylic/Mica 材质会铺满整个矩形窗口，CSS border-radius 无法裁掉四角。
 /// 用 SetWindowRgn 把真实窗口区域裁成与玻璃壳一致的圆角，四角真正透明，不再露出方形材质阴影。
 #[cfg(target_os = "windows")]
@@ -47,6 +71,7 @@ pub fn clip_window_region(hwnd_ptr: *mut core::ffi::c_void, width: u32, height: 
     if width == 0 || height == 0 || radius_logical <= 0.0 {
         return;
     }
+    prefer_round_corners(hwnd_ptr);
     let r = ((radius_logical * scale).round() as i32).max(1);
     let w = width as i32;
     let h = height as i32;
