@@ -166,6 +166,21 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
             ),
           },
           {
+            key: 'ui_scale',
+            label: '界面缩放',
+            hint: '全局 UI 缩放：看板 / 面板 / 桌宠提示的字号与间距同步缩放（默认 115%）',
+            kws: '缩放 scale zoom 字号 大小 字体 ui 界面 放大',
+            ctrl: (
+              <div className="seg">
+                {[90, 100, 115, 130].map((v) => (
+                  <button key={v} type="button" data-active={(s.ui_scale ?? 115) === v} onClick={() => update({ ui_scale: v })} title={`界面缩放 ${v}%`}>
+                    {v}%
+                  </button>
+                ))}
+              </div>
+            ),
+          },
+          {
             key: 'acrylic',
             label: '毛玻璃透光',
             hint: '关闭后回退为实色磨砂（Windows Acrylic / 降级）',

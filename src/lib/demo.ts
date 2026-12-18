@@ -8,6 +8,8 @@ import type {
   CatalogItem,
   ContextAuditReport,
   CostSummary,
+  DailyRow,
+  DaySessionRow,
   ExportResult,
   HeatCell,
   MdExportOptions,
@@ -25,6 +27,65 @@ import type {
 export const DEMO_NOW = Math.floor(Date.now() / 1000);
 
 const H = 3600;
+
+/** 演示费用估算：与 DeepSeek V4.1 Flash 0.01x + 68% 缓存命中口径接近 */
+function demoCostOf(inTok: number, outTok: number): number {
+  return ((inTok * (0.32 * 1 + 0.68 * 0.02) + outTok * 4) / 1e6) * 0.01;
+}
+
+/** 演示 daily：把每天用量拆到 3 个模型，展示「模型占比」维度 */
+function demoDailyRows(daily: { day: string; in_tok: number; out_tok: number; turns: number }[]): DailyRow[] {
+  const parts: [string, number][] = [
+    ['DeepSeek V4.1 Flash', 0.72],
+    ['Doubao Seed 2.0 Pro', 0.19],
+    ['GLM-5 Air', 0.09],
+  ];
+  const rows: DailyRow[] = [];
+  for (const d of daily) {
+    for (const [model, share] of parts) {
+      const inTok = Math.round(d.in_tok * share);
+      const outTok = Math.round(d.out_tok * share);
+      rows.push({
+        day: d.day,
+        model,
+        in_tok: inTok,
+        out_tok: outTok,
+        turns: Math.round(d.turns * share),
+        cost_cny: demoCostOf(inTok, outTok),
+      });
+    }
+  }
+  return rows;
+}
+
+/** 演示 day_sessions：12 周热力图每一天的当日会话（便于验证点击筛选） */
+function demoDaySessions(heat: HeatCell[]): DaySessionRow[] {
+  const titles: [string, string][] = [
+    ['cal-261217-ht4041', 'HT4041 标定工具链与浓度拟合'],
+    ['obsidian-tokens-261216', '生成 Optic Frost 三主题 Token 与组件'],
+    ['fit-line-check-261211', '多组浓度-AD 值线性拟合校验'],
+    ['weekly-report-261215', '周报：传感器标定进展汇总'],
+  ];
+  const out: DaySessionRow[] = [];
+  heat.forEach((c, i) => {
+    if (c.turns <= 0 || c.tokens <= 0) return;
+    const inTok = Math.round(c.tokens * 0.9);
+    const outTok = c.tokens - inTok;
+    const t1 = Math.max(1, Math.round(c.turns * 0.62));
+    const t2 = c.turns - t1;
+    const in1 = Math.round(inTok * 0.62);
+    const out1 = Math.round(outTok * 0.62);
+    const a = titles[i % titles.length];
+    out.push({ day: c.day, session: a[0], title: a[1], in_tok: in1, out_tok: out1, turns: t1, cost_cny: demoCostOf(in1, out1) });
+    if (t2 > 0) {
+      const b = titles[(i + 1) % titles.length];
+      const in2 = inTok - in1;
+      const out2 = outTok - out1;
+      out.push({ day: c.day, session: b[0], title: b[1], in_tok: in2, out_tok: out2, turns: t2, cost_cny: demoCostOf(in2, out2) });
+    }
+  });
+  return out;
+}
 
 const CATALOG_DEFS: [string, number | null, string, number][] = [
   ['自动', null, '小额免费', 256000],
@@ -87,6 +148,7 @@ export function defaultDemoSettings(): UserSettings {
     pet_click_open: true,
     always_on_top: true,
     density: 'comfortable',
+    ui_scale: 115,
     auto_start: false,
     hotkey_panel: 'Alt+Shift+P',
     hotkey_pet_click_through: 'Alt+Shift+W',
@@ -225,7 +287,8 @@ function heatCells(daily: { day: string; in_tok: number; out_tok: number; turns:
     const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const hit = map.get(key);
     if (hit) {
-      out.push({ day: key, tokens: hit.in_tok + hit.out_tok, cost_cny: 0, turns: hit.turns });
+      const tokens = hit.in_tok + hit.out_tok;
+      out.push({ day: key, tokens, cost_cny: demoCostOf(hit.in_tok, hit.out_tok), turns: hit.turns });
     } else {
       // 历史 12 周内的早期活动（伪随机但确定）
       const seed = (i * 2654435761) >>> 0;
@@ -233,7 +296,8 @@ function heatCells(daily: { day: string; in_tok: number; out_tok: number; turns:
       const dow = d.getDay();
       if (dow === 0 || dow === 6 ? r > 0.72 : r > 0.32) {
         const turns = Math.round(4 + r * 16);
-        out.push({ day: key, tokens: Math.round(turns * (30000 + r * 25000)), cost_cny: 0, turns });
+        const tokens = Math.round(turns * (30000 + r * 25000));
+        out.push({ day: key, tokens, cost_cny: demoCostOf(tokens * 0.9, tokens * 0.1), turns });
       } else {
         out.push({ day: key, tokens: 0, cost_cny: 0, turns: 0 });
       }
@@ -311,7 +375,8 @@ export function demoAgentDetail(): AgentInfo {
   let cum = 0;
   for (let i = 0; i < 26; i++) {
     const aTok = 900 + ((i * 37) % 11) * 140;
-    const tTok = i % 3 === 0 ? 0 : 1200 + ((i * 53) % 13) * 260;
+    // 第 20 步模拟一次异常巨大的工具输出（用于展示 StepChart 的异常标记）
+    const tTok = i === 20 ? 26800 : i % 3 === 0 ? 0 : 1200 + ((i * 53) % 13) * 260;
     cum += aTok + tTok;
     steps.push({ step: 17 + i, assistant_tokens: aTok, tool_tokens: tTok, cum: Math.min(300000, Math.round(cum * 1.1)) });
   }
@@ -619,6 +684,7 @@ export function buildDemoSnapshot(theme: string): SnapshotPayload {
   const totalIn = daily.reduce((a, b) => a + b.in_tok, 0);
   const totalOut = daily.reduce((a, b) => a + b.out_tok, 0);
   const totalTurns = daily.reduce((a, b) => a + b.turns, 0);
+  const demoHeat = heatCells(daily);
 
   const spark = Array.from({ length: 14 }, (_, i) => ({
     t: -((14 - i) * 2.1),
@@ -669,8 +735,8 @@ export function buildDemoSnapshot(theme: string): SnapshotPayload {
     pricing,
     totals: { sessions: 5, agents: 7, est_tokens: 65_600, turns: totalTurns, tool_calls: 174 },
     trend: {
-      daily: daily.map((d) => ({ ...d, model: 'DeepSeek V4.1 Flash' })),
-      hourly: hourlySeries(),
+      daily: demoDailyRows(daily),
+      hourly: hourlySeries().map((h) => ({ ...h, cost_cny: demoCostOf(h.in_tok, h.out_tok) })),
       top_sessions: [
         { session: 'cal-261217-ht4041', title: 'HT4041 标定工具链与浓度拟合', in_tok: 2_684_500, out_tok: 62_480, turns: 42, cost_cny: 0.0214 },
         { session: 'obsidian-tokens-261216', title: '生成 Optic Frost 三主题 Token 与组件', in_tok: 986_400, out_tok: 28_600, turns: 19, cost_cny: 0.0082 },
@@ -687,7 +753,8 @@ export function buildDemoSnapshot(theme: string): SnapshotPayload {
         { id: 2, session: 'cal-261217-ht4041', ts: DEMO_NOW - 3100, from_tokens: 196_400, to_tokens: 48_200, drop_tokens: 148_200 },
         { id: 1, session: 'cal-261217-ht4041', ts: DEMO_NOW - 26 * H, from_tokens: 182_800, to_tokens: 46_500, drop_tokens: 136_300 },
       ],
-      heatmap: heatCells(daily),
+      heatmap: demoHeat,
+      day_sessions: demoDaySessions(demoHeat),
     },
     speed: { tok_s: 24.6, window_s: 95, out_tokens: 2337, sparkline: spark, spark_max: Math.max(...spark.map((p) => p.v)) },
     burn: { span_min: 28.4, d_in: 96_500, d_out: 8_200, cny_per_hour: 0.84 },

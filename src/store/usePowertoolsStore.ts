@@ -70,6 +70,8 @@ function applyRootAttrs(s: SnapshotPayload) {
   root.dataset.theme = theme;
   root.dataset.density = s.settings.density === 'compact' ? 'compact' : 'comfortable';
   root.dataset.solid = s.settings.acrylic ? 'false' : 'true';
+  const scale = [90, 100, 115, 130].includes(Number(s.settings.ui_scale)) ? Number(s.settings.ui_scale) : 115;
+  root.style.setProperty('--ui-scale', String(scale / 100));
   root.style.colorScheme = theme === 'obsidian' ? 'dark' : 'light';
 }
 

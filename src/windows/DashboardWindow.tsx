@@ -35,6 +35,11 @@ import {
   Zap,
   Minus,
   X,
+  Info,
+  Maximize2,
+  Minimize2,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { ReactNode } from 'react';
@@ -48,6 +53,8 @@ import { PrismBar, Ring, Sparkline, ToastHost } from '../components/common';
 import { ContextBreakdownCard } from '../components/ContextBreakdownCard';
 import { SessionStatsCard } from '../components/SessionStatsCard';
 import { BarChart, Heatmap } from '../components/TrendCharts';
+import { CumChart, StepChart, type CumPoint } from '../components/Charts';
+import { buildTrendBars, RANGE_LABELS, shortModel, type BarMetric, type BarRange } from '../lib/trendBars';
 import { ModelCompareCard } from '../components/ModelCompareCard';
 import { SettingsSearch } from '../components/SettingsSearch';
 import { modelShort, sourceChip } from '../components/SpineHeader';
@@ -90,7 +97,6 @@ function Kpi({
   extra,
   tone = 'accent',
   hint,
-  span,
 }: {
   icon: ReactNode;
   label: string;
@@ -99,15 +105,13 @@ function Kpi({
   extra?: ReactNode;
   tone?: 'accent' | 'jade' | 'amber' | 'coral';
   hint?: string;
-  span?: 2 | 3;
 }) {
   return (
     <div
       className="glass-card"
-      title={hint}
-      style={{ padding: '15px 16px', display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0, gridColumn: span ? `span ${span}` : undefined }}
+      style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}
     >
-      <div className="row gap-6">
+      <div className="row gap-6" style={{ minWidth: 0 }}>
         <span
           style={{
             width: 28,
@@ -123,183 +127,25 @@ function Kpi({
         >
           {icon}
         </span>
-        <span className="t-muted" style={{ fontWeight: 600, fontSize: '0.9rem' }}>
-          {label}
+        <span className="t-muted row gap-4" style={{ fontWeight: 600, fontSize: '0.92rem', minWidth: 0 }}>
+          <span className="truncate">{label}</span>
+          {hint && (
+            <span title={hint} style={{ display: 'inline-flex', flex: 'none', opacity: 0.6, cursor: 'help' }} aria-label={hint}>
+              <Info size={12} />
+            </span>
+          )}
         </span>
       </div>
-      <div className="mono" style={{ fontSize: '1.66rem', fontWeight: 700, letterSpacing: '-0.02em', lineHeight: 1.15 }}>
+      <div className="mono" style={{ fontSize: '1.95rem', fontWeight: 700, letterSpacing: '-0.02em', lineHeight: 1.12, whiteSpace: 'nowrap' }}>
         {value}
       </div>
-      {sub && <div className="t-muted" style={{ fontSize: '0.86rem', lineHeight: 1.45 }}>{sub}</div>}
+      {sub && <div className="t-muted truncate" style={{ fontSize: '0.86rem', lineHeight: 1.45 }} title={typeof sub === 'string' ? sub : undefined}>{sub}</div>}
       {extra}
     </div>
   );
 }
 
-/** 上下文累计曲线（SVG，含 300K 上限虚线） */
-function CumChart({ points, limit }: { points: number[]; limit: number }) {
-  const W = 620;
-  const H = 172;
-  const padL = 54;
-  const padR = 12;
-  const padT = 12;
-  const padB = 22;
-  const innerW = W - padL - padR;
-  const innerH = H - padT - padB;
-  const maxV = Math.max(limit * 1.04, ...points, 1);
-  const n = points.length;
-  const xs = (i: number) => padL + (n <= 1 ? innerW / 2 : (i / (n - 1)) * innerW);
-  const ys = (v: number) => padT + innerH - Math.max(0, Math.min(1, v / maxV)) * innerH;
-  const line = points.map((v, i) => `${i === 0 ? 'M' : 'L'}${xs(i).toFixed(1)},${ys(v).toFixed(1)}`).join(' ');
-  const area = n > 0 ? `${line} L${xs(n - 1).toFixed(1)},${padT + innerH} L${xs(0).toFixed(1)},${padT + innerH} Z` : '';
-  const ticks = [0, maxV / 2, maxV];
-  const last = n > 0 ? points[n - 1] : 0;
-
-  return (
-    <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: 'block', height: 'auto' }} role="img" aria-label="上下文累计曲线">
-      <defs>
-        <linearGradient id="cumFill" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="rgb(var(--accent-rgb))" stopOpacity="0.28" />
-          <stop offset="100%" stopColor="rgb(var(--accent-rgb))" stopOpacity="0.02" />
-        </linearGradient>
-      </defs>
-      {ticks.map((tv, i) => (
-        <g key={i}>
-          <line x1={padL} x2={W - padR} y1={ys(tv)} y2={ys(tv)} stroke="rgb(var(--ink-rgb) / 0.08)" strokeDasharray={i === 0 ? undefined : '2 3'} />
-          <text x={padL - 6} y={ys(tv) + 3} textAnchor="end" fontSize="11.5" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
-            {compactTok(tv)}
-          </text>
-        </g>
-      ))}
-      {/* 上限虚线 */}
-      <line x1={padL} x2={W - padR} y1={ys(limit)} y2={ys(limit)} stroke="rgb(var(--coral-rgb) / 0.72)" strokeWidth="1.2" strokeDasharray="5 4" />
-      <text x={W - padR - 2} y={ys(limit) - 4} textAnchor="end" fontSize="11.5" fill="rgb(var(--coral-rgb))" fontFamily="IBM Plex Mono, monospace">
-        上限 {compactTok(limit)}
-      </text>
-      {n > 0 && (
-        <>
-          <path d={area} fill="url(#cumFill)" />
-          <path d={line} fill="none" stroke="rgb(var(--accent-rgb))" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round" />
-          <circle cx={xs(n - 1)} cy={ys(last)} r="3.2" fill="rgb(var(--accent-rgb))" />
-          <circle cx={xs(n - 1)} cy={ys(last)} r="7" fill="rgb(var(--accent-rgb) / 0.18)" />
-          <text x={Math.min(xs(n - 1), W - padR - 44)} y={Math.max(padT + 8, ys(last) - 9)} textAnchor="end" fontSize="12" fontWeight="700" fill="rgb(var(--ink-rgb))" fontFamily="IBM Plex Mono, monospace">
-            {compactTok(last)}
-          </text>
-          <text x={padL} y={H - 6} fontSize="11.5" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
-            第 1 轮
-          </text>
-          <text x={W - padR} y={H - 6} textAnchor="end" fontSize="11.5" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
-            第 {Math.max(1, n - 1)} 轮
-          </text>
-        </>
-      )}
-    </svg>
-  );
-}
-
-/** 每步模型输出 / 工具结果堆叠柱状图 */
-function StepChart({ steps }: { steps: AgentInfo['steps'] }) {
-  const [hover, setHover] = useState<number | null>(null);
-  const W = 620;
-  const H = 330;
-  const padL = 52;
-  const padR = 12;
-  const padT = 12;
-  const padB = 28;
-  const innerW = W - padL - padR;
-  const innerH = H - padT - padB;
-  const n = Math.max(1, steps.length);
-  const rawMax = Math.max(1, ...steps.map((s) => s.assistant_tokens + s.tool_tokens));
-  const pow = Math.pow(10, Math.floor(Math.log10(rawMax)));
-  const frac = rawMax / pow;
-  const max = (frac <= 1 ? 1 : frac <= 2 ? 2 : frac <= 5 ? 5 : 10) * pow;
-  const slot = innerW / n;
-  const barW = Math.max(2, Math.min(slot * 0.68, 18));
-  const ticks = [0, max / 2, max];
-  const xEvery = Math.max(1, Math.ceil(n / 10));
-  const hd = hover !== null ? steps[hover] : null;
-
-  return (
-    <div style={{ position: 'relative' }}>
-      <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: 'block', height: 'auto' }} role="img" aria-label="每步模型输出与工具结果堆叠图">
-        {ticks.map((tv, i) => {
-          const y = padT + innerH - (tv / max) * innerH;
-          return (
-            <g key={i}>
-              <line x1={padL} x2={W - padR} y1={y} y2={y} stroke="rgb(var(--ink-rgb) / 0.08)" strokeDasharray={i === 0 ? undefined : '2 3'} />
-              <text x={padL - 7} y={y + 4.5} textAnchor="end" fontSize="13.5" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
-                {compactTok(tv)}
-              </text>
-            </g>
-          );
-        })}
-        {steps.map((s, i) => {
-          const x = padL + slot * i + (slot - barW) / 2;
-          const hA = (s.assistant_tokens / max) * innerH;
-          const hT = (s.tool_tokens / max) * innerH;
-          const yA = padT + innerH - hA;
-          const yT = yA - hT;
-          const dim = hover !== null && hover !== i;
-          return (
-            <g key={s.step} opacity={dim ? 0.45 : 1}>
-              <rect x={x} y={yA} width={barW} height={Math.max(0.5, hA)} rx={Math.min(2, barW / 2)} fill="rgb(var(--accent-rgb) / 0.86)" />
-              {hT > 0.3 && <rect x={x} y={yT} width={barW} height={Math.max(0.5, hT)} rx={Math.min(2, barW / 2)} fill="var(--seg-skills)" />}
-              <rect
-                x={padL + slot * i}
-                y={padT}
-                width={slot}
-                height={innerH}
-                fill="transparent"
-                onMouseEnter={() => setHover(i)}
-                onMouseLeave={() => setHover(null)}
-                style={{ cursor: 'crosshair' }}
-              >
-                <title>{`第 ${s.step} 步 · 助手 ${compactTok(s.assistant_tokens)} + 工具 ${compactTok(s.tool_tokens)} · 累计 ${compactTok(s.cum)}`}</title>
-              </rect>
-              {i % xEvery === 0 && (
-                <text x={padL + slot * i + slot / 2} y={H - 7} textAnchor="middle" fontSize="12.5" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
-                  {s.step}
-                </text>
-              )}
-            </g>
-          );
-        })}
-      </svg>
-      {hd && hover !== null && (
-        <div
-          className="chart-tip"
-          style={{
-            left: `${Math.min(76, Math.max(16, ((padL + slot * (hover + 0.5)) / W) * 100))}%`,
-            top: 0,
-            transform: 'translateX(-50%)',
-          }}
-        >
-          <div style={{ fontWeight: 700 }}>第 {hd.step} 步</div>
-          <div className="mono">
-            <span style={{ color: 'rgb(var(--accent-rgb))' }}>■</span> 模型输出 {compactTok(hd.assistant_tokens)}
-          </div>
-          <div className="mono">
-            <span style={{ color: 'rgb(var(--jade-rgb))' }}>■</span> 工具结果 {compactTok(hd.tool_tokens)}
-          </div>
-          <div className="mono t-muted">累计 {compactTok(hd.cum)}</div>
-        </div>
-      )}
-      <div className="row gap-8 tiny t-muted" style={{ marginTop: 8, fontSize: '0.86rem' }}>
-        <span className="row gap-4">
-          <i style={{ width: 10, height: 10, borderRadius: 2, background: 'rgb(var(--accent-rgb))', display: 'inline-block' }} />
-          模型输出（assistant）
-        </span>
-        <span className="row gap-4">
-          <i style={{ width: 10, height: 10, borderRadius: 2, background: 'var(--seg-skills)', display: 'inline-block' }} />
-          工具结果（tool result）
-        </span>
-        <span className="mono" style={{ marginLeft: 'auto' }}>
-          共 {steps.length} 步
-        </span>
-      </div>
-    </div>
-  );
-}
+/* CumChart / StepChart 已迁移至 ../components/Charts.tsx（真实像素坐标系 + 交互） */
 
 const FLAG_CHIP: Record<string, { label: string; cls: string }> = {
   compress: { label: '压缩', cls: 'chip-coral' },
@@ -308,9 +154,13 @@ const FLAG_CHIP: Record<string, { label: string; cls: string }> = {
   errored: { label: '报错', cls: 'chip-coral' },
 };
 
-function TurnAuditRow({ t, pricing }: { t: TurnRow; pricing: SnapshotPayload['pricing'] }) {
+function TurnAuditRow({ t, pricing, highlight = false }: { t: TurnRow; pricing: SnapshotPayload['pricing']; highlight?: boolean }) {
+  const baseStyle = t.errored ? { background: 'rgb(var(--coral-rgb) / 0.05)' } : undefined;
+  const hlStyle = highlight
+    ? { background: 'rgb(var(--accent-rgb) / 0.13)', boxShadow: 'inset 3px 0 0 rgb(var(--accent-rgb))' }
+    : undefined;
   return (
-    <tr className="row-hover" style={t.errored ? { background: 'rgb(var(--coral-rgb) / 0.05)' } : undefined}>
+    <tr className="row-hover" data-audit-seq={t.seq} style={hlStyle ?? baseStyle}>
       <td className="mono" style={{ fontWeight: 600 }}>#{t.seq}</td>
       <td className="mono t-muted">{fmtClock(t.ts)}</td>
       <td className="truncate" style={{ maxWidth: 130 }} title={t.model ?? ''}>{t.model || '—'}</td>
@@ -355,8 +205,6 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
   const todaySavedPts = pointsOf(cost.today_saved_cny, rate);
   const weekPts = pointsOf(cost.week_cny, rate);
   const monthPts = pointsOf(cost.month_cny, rate);
-  const sessionPts = pointsOf(cost.session_cny, rate);
-  const burnPts = pointsOf(snapshot.burn.cny_per_hour, rate);
   const planQuota = settings.plan_quota_points > 0 ? settings.plan_quota_points : 0;
   const planPct = planQuota > 0 ? (monthPts / planQuota) * 100 : null;
   const planTone: 'accent' | 'jade' | 'amber' | 'coral' =
@@ -369,18 +217,38 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
   const tpsWindow = snapshot.speed.window_s;
   const ctx = session?.context ?? null;
   const limit = agent?.context_limit ?? settings.context_limit ?? 300000;
-  const cum = agent?.cum_curve?.length ? agent.cum_curve : ctx ? [0, ctx.used] : [];
   const compacts = snapshot.anomalies.filter((a) => a.kind === 'compact_drop').length;
-  const days = snapshot.trend.daily.slice(-30);
-  const dailyBars = days.map((d) => ({ label: d.day.slice(5), tip: d.day, inTok: d.in_tok, outTok: d.out_tok, turns: d.turns }));
+  // 累计曲线优先用逐轮 steps（带轮次号，drop 在压缩轮可见）；退化到 cum_curve / 当前上下文
+  const cumPoints: CumPoint[] = useMemo(() => {
+    if (agent && agent.steps.length > 0) {
+      return agent.steps.map((s) => ({ v: s.cum, step: s.step, delta: s.assistant_tokens + s.tool_tokens }));
+    }
+    if (agent && agent.cum_curve.length > 0) {
+      return agent.cum_curve.map((v) => ({ v }));
+    }
+    return ctx ? [{ v: 0 }, { v: ctx.used }] : [];
+  }, [agent, ctx]);
+  const compressSeqs = useMemo(
+    () => snapshot.turns.filter((t) => t.flags.includes('compress')).map((t) => t.seq),
+    [snapshot.turns]
+  );
+  const [selectedStep, setSelectedStep] = useState<number | null>(null);
+  const auditScrollRef = useRef<HTMLDivElement | null>(null);
+  const activeStep = selectedStep !== null && !!agent?.steps.some((s) => s.step === selectedStep) ? selectedStep : null;
+  // 点击步级柱后，把对应轮次审计行滚动到可见位置（限定在审计表容器内 nearest 滚动）
+  useEffect(() => {
+    if (activeStep === null) return;
+    const el = auditScrollRef.current?.querySelector(`[data-audit-seq="${activeStep}"]`);
+    el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [activeStep]);
+  const ovBars = useMemo(() => buildTrendBars(trend, { range: '30d', metric: 'tokens', rate }), [trend, rate]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      {/* 5 卡 KPI（3 + 2 Bento 布局，适配大字号） */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, minmax(0, 1fr))', gap: 12 }}>
+      {/* 4 卡等宽 KPI：今日消耗 / 套餐额度 / 实时输出 TPS / 上下文占用 */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 12 }}>
         <Kpi
           icon={<Wallet size={15} />}
-          span={2}
           label="今日消耗"
           value={
             <>
@@ -389,37 +257,22 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
           }
           sub={
             <>
-              ≈ {money(cost.today_cny, pricing)} · {cost.today_turns} 轮
-              <br />
-              入 {compactTok(cost.today_in)} / 出 {compactTok(cost.today_out)} tok
+              ≈ {money(cost.today_cny, pricing)} · {cost.today_turns} 轮 · 入 {compactTok(cost.today_in)} / 出 {compactTok(cost.today_out)}
             </>
           }
           extra={
-            <span className="row gap-4 tiny" style={{ color: 'rgb(var(--jade-rgb))', fontWeight: 600 }} title={`≈ ${money(cost.today_saved_cny, pricing)}`}>
+            <span className="row gap-4 tiny" style={{ color: 'rgb(var(--jade-rgb))', fontWeight: 600, whiteSpace: 'nowrap' }} title={`≈ ${money(cost.today_saved_cny, pricing)}`}>
               <ArrowDownRight size={12} /> 缓存省 {fmtPoints(todaySavedPts)} 点
             </span>
           }
         />
         <Kpi
           icon={<Gauge size={15} />}
-          span={2}
           label="套餐额度"
-          value={
-            planQuota > 0 && planPct !== null ? (
-              pct(planPct, 1)
-            ) : (
-              '未设置'
-            )
-          }
+          value={planQuota > 0 && planPct !== null ? pct(planPct, 1) : '未设置'}
           tone={planTone}
           hint="套餐额度按自然月统计；1 元 = 100 点为默认换算口径，可在设置中调整"
-          sub={
-            planQuota > 0 ? (
-              <>本月 {fmtPoints(monthPts)} / {fmtPoints(planQuota, 0)} 点</>
-            ) : (
-              <>本月已消耗 {fmtPoints(monthPts)} 点 · 本周 {fmtPoints(weekPts)} 点</>
-            )
-          }
+          sub={planQuota > 0 ? <>本月 {fmtPoints(monthPts)} / {fmtPoints(planQuota, 0)} 点</> : <>本月已消耗 {fmtPoints(monthPts)} 点 · 本周 {fmtPoints(weekPts)} 点</>}
           extra={
             planQuota > 0 ? (
               <div>
@@ -432,33 +285,13 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
                 </div>
               </div>
             ) : (
-              <span className="tiny t-muted">在「价目与设置 → 套餐额度」选择档位或填自定义点数</span>
+              <span className="tiny t-muted truncate">在「价目与设置 → 套餐额度」选择档位</span>
             )
           }
         />
         <Kpi
-          icon={<Timer size={15} />}
-          span={2}
-          label="当前会话消耗"
-          value={
-            <>
-              {fmtPoints(sessionPts)} <span style={{ fontSize: '0.9rem', fontWeight: 600 }} className="t-muted">点</span>
-            </>
-          }
-          tone="amber"
-          sub={
-            <>
-              ≈ {money(cost.session_cny, pricing)} · {session?.turns ?? 0} 轮
-              <br />
-              {session?.tool_calls ?? 0} 工具 · 输出 {compactTok(session?.out_tokens ?? 0)}
-            </>
-          }
-          extra={<span className="tiny t-muted">燃烧速率 {fmtPoints(burnPts)} 点/h</span>}
-        />
-        <Kpi
           icon={<Zap size={15} />}
-          span={3}
-          label="输出速度"
+          label="实时输出 TPS"
           hint="TPS = tokens per second（输出 tokens/秒）；实时值取近 120 秒，空闲时显示最近一次生成速度"
           value={
             tps > 0 ? (
@@ -483,10 +316,10 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
           }
           extra={
             tpsPeak > 0 ? (
-              <span className="row gap-6" style={{ alignItems: 'center', minWidth: 0 }}>
-                <Sparkline points={snapshot.speed.sparkline} max={Math.max(tpsPeak, 1)} width={58} height={14} />
-                <span className="tiny t-muted" style={{ whiteSpace: 'nowrap' }}>峰值 {tpsPeak.toFixed(1)} TPS</span>
-              </span>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                <Sparkline points={snapshot.speed.sparkline} max={Math.max(tpsPeak, 1)} height={32} />
+                <span className="tiny t-muted" style={{ whiteSpace: 'nowrap' }}>峰值 {tpsPeak.toFixed(1)} TPS · 近 30 分钟采样</span>
+              </div>
             ) : (
               <span className="tiny t-muted">暂无速度采样</span>
             )
@@ -494,16 +327,13 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
         />
         <Kpi
           icon={<Gauge size={15} />}
-          span={3}
           label="上下文占用"
           value={ctx?.pct !== null && ctx?.pct !== undefined ? pct(ctx.pct, 1) : '—'}
           tone={ctx?.pct !== null && ctx?.pct !== undefined && ctx.pct >= 75 ? 'coral' : ctx?.pct !== null && ctx?.pct !== undefined && ctx.pct >= 50 ? 'amber' : 'accent'}
           sub={
             ctx ? (
               <>
-                {compactTok(ctx.used)}/{compactTok(ctx.total)}
-                <br />
-                缓存命中 {ctx.cache_hit_pct !== null ? pct(ctx.cache_hit_pct, 0) : '—'}
+                {compactTok(ctx.used)}/{compactTok(ctx.total)} · 缓存命中 {ctx.cache_hit_pct !== null ? pct(ctx.cache_hit_pct, 0) : '—'}
               </>
             ) : (
               '暂无上下文数据'
@@ -513,12 +343,9 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
         />
       </div>
 
-      {/* 会话统计：轮次/步数、Token、费用、速度采样与子智能体汇总 */}
-      <SessionStatsCard snapshot={snapshot} agent={agent} />
-
-      {/* 上下文累计曲线 + 4 段拆解 */}
+      {/* 第一屏下半区：上下文累计曲线 + 4 段拆解 */}
       <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: 12 }}>
-        <div className="glass-card" style={{ padding: '12px 14px 10px' }}>
+        <div className="glass-card" style={{ padding: '12px 14px 10px', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
           <div className="row-between" style={{ marginBottom: 4 }}>
             <div className="row gap-6">
               <Activity size={14} className="t-accent" />
@@ -531,16 +358,19 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
               </span>
             </div>
           </div>
-          <CumChart points={cum} limit={limit} />
+          <CumChart points={cumPoints} limit={limit} height={270} fill compressSeqs={compressSeqs} />
         </div>
         <div style={{ minWidth: 0 }}>
           <ContextBreakdownCard snapshot={snapshot} />
         </div>
       </div>
 
+      {/* 会话统计：基础统计 + 子智能体汇总（速度块已合并至顶部 KPI） */}
+      <SessionStatsCard snapshot={snapshot} agent={agent} />
+
       {/* 每步堆叠图 + 工具占用 Top */}
       <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: 12 }}>
-        <div className="glass-card" style={{ padding: '12px 14px 10px' }}>
+        <div className="glass-card" style={{ padding: '12px 14px 10px', minWidth: 0 }}>
           <div className="row-between" style={{ marginBottom: 4 }}>
             <div className="row gap-6">
               <Layers size={14} className="t-accent" />
@@ -551,7 +381,12 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
             </span>
           </div>
           {agent && agent.steps.length > 0 ? (
-            <StepChart steps={agent.steps} />
+            <StepChart
+              steps={agent.steps}
+              height={300}
+              selectedStep={activeStep}
+              onSelect={(step) => setSelectedStep((prev) => (prev === step ? null : step))}
+            />
           ) : (
             <div className="tiny t-muted" style={{ padding: '34px 0', textAlign: 'center' }}>
               该会话暂无逐步 Token 数据（仅活跃会话可解析 trajectory）
@@ -607,7 +442,7 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
             </div>
             <span className="tiny t-muted">按时间正序 · 估算值，非官方账单</span>
           </div>
-          <div className="scroll-y" style={{ maxHeight: 248, borderRadius: 10, border: '1px solid rgb(var(--ink-rgb) / 0.07)' }}>
+          <div ref={auditScrollRef} className="scroll-y" style={{ maxHeight: 248, borderRadius: 10, border: '1px solid rgb(var(--ink-rgb) / 0.07)' }}>
             <table className="tbl" style={{ fontSize: '0.86rem' }}>
               <thead>
                 <tr>
@@ -624,7 +459,7 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
               </thead>
               <tbody>
                 {[...snapshot.turns].sort((a, b) => a.seq - b.seq).map((t) => (
-                  <TurnAuditRow key={t.seq} t={t} pricing={pricing} />
+                  <TurnAuditRow key={t.seq} t={t} pricing={pricing} highlight={activeStep === t.seq} />
                 ))}
               </tbody>
             </table>
@@ -741,7 +576,7 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
             </div>
             <span className="tiny t-muted">活跃 {trend.totals.active_days} 天 · {fmtInt(trend.totals.turns)} 轮</span>
           </div>
-          <BarChart data={dailyBars} height={150} viewWidth={640} />
+          <BarChart data={ovBars.data} series={ovBars.series} height={190} formatValue={ovBars.formatValue} unit={ovBars.unit} />
         </div>
         <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0 }}>
           <div className="row-between" style={{ marginBottom: 6 }}>
@@ -924,20 +759,20 @@ function SessionsView({ snapshot, selectedId }: { snapshot: SnapshotPayload; sel
       </div>
 
       {sel && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(330px, 0.9fr) minmax(0, 1.6fr)', gap: 12 }}>
-          {/* 选中会话概要 */}
-          <div className="glass-card" style={{ padding: '13px 14px', display: 'flex', flexDirection: 'column', gap: 9 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
+          {/* 选中会话概要（全宽：6 列统计一行 + 上下文环 + 操作） */}
+          <div className="glass-card" style={{ padding: '13px 14px', display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
             <div className="row-between gap-8">
               <div className="row gap-6" style={{ minWidth: 0 }}>
-                <Bot size={14} className="t-accent" />
+                <Bot size={14} className="t-accent" style={{ flex: 'none' }} />
                 <span className="truncate" style={{ fontWeight: 700, fontSize: '1.06rem' }} title={sel.title || sel.session}>
                   {sessionLabel(sel)}
                 </span>
+                <span className="chip chip-accent" style={{ height: 18, flex: 'none' }}>当前选中</span>
               </div>
-              <span className="chip chip-accent" style={{ height: 18, flex: 'none' }}>当前选中</span>
+              <span className="mono tiny t-muted" style={{ whiteSpace: 'nowrap', flex: 'none' }}>{sel.session} · agent {sel.agent}</span>
             </div>
-            <div className="mono tiny t-muted">{sel.session} · agent {sel.agent}</div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, minmax(0, 1fr))', gap: 10 }}>
               {[
                 ['花费', money(sel.cost_cny, snapshot.pricing)],
                 ['轮次', String(sel.turns)],
@@ -946,47 +781,46 @@ function SessionsView({ snapshot, selectedId }: { snapshot: SnapshotPayload; sel
                 ['计费输入', compactTok(sel.billed_input_tokens)],
                 ['模型', sel.model || '—'],
               ].map(([k, v]) => (
-                <div key={k} className="glass-inset" style={{ padding: '6px 8px' }}>
+                <div key={k} className="glass-inset" style={{ padding: '7px 10px', minWidth: 0 }}>
                   <div className="tiny t-muted">{k}</div>
-                  <div className="mono" style={{ fontWeight: 700, fontSize: '0.86rem', marginTop: 1 }}>{v}</div>
+                  <div className="mono truncate" style={{ fontWeight: 700, fontSize: '0.9rem', marginTop: 1 }} title={v}>{v}</div>
                 </div>
               ))}
             </div>
-            <div className="row gap-8">
-              <Ring value={(sel.context_pct ?? 0) / 100} size={44} strokeWidth={5} color={sel.context_pct !== null && sel.context_pct >= 75 ? 'rgb(var(--coral-rgb))' : sel.context_pct !== null && sel.context_pct >= 50 ? 'rgb(var(--amber-rgb))' : 'rgb(var(--jade-rgb))'}>
-                <span className="mono" style={{ fontSize: '0.84rem' }}>{sel.context_pct !== null ? pct(sel.context_pct, 0) : '—'}</span>
+            <div className="row gap-8" style={{ whiteSpace: 'nowrap', flexWrap: 'wrap' }}>
+              <Ring value={(sel.context_pct ?? 0) / 100} size={40} strokeWidth={5} color={sel.context_pct !== null && sel.context_pct >= 75 ? 'rgb(var(--coral-rgb))' : sel.context_pct !== null && sel.context_pct >= 50 ? 'rgb(var(--amber-rgb))' : 'rgb(var(--jade-rgb))'}>
+                <span className="mono" style={{ fontSize: '0.8rem' }}>{sel.context_pct !== null ? pct(sel.context_pct, 0) : '—'}</span>
               </Ring>
-              <div className="grow">
+              <div style={{ minWidth: 0 }}>
                 <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>上下文占用</div>
-                <div className="tiny t-muted" style={{ marginTop: 2 }}>
+                <div className="tiny t-muted" style={{ marginTop: 1 }}>
                   {sel.last_active ? `最近活跃 ${sel.last_active}` : relTime(sel.last_active_ts)}
                 </div>
               </div>
-              <button type="button" className="btn" style={{ height: 26, fontSize: '0.86rem' }} onClick={() => setDashView('anomalies')}>
+              <span className="grow" />
+              <button type="button" className="btn" style={{ height: 28, fontSize: '0.82rem', flex: 'none' }} onClick={() => setDashView('anomalies')}>
                 <Stethoscope size={12} /> 上下文体检
               </button>
-            </div>
-            <div className="row gap-6">
               <button
                 type="button"
                 className={'btn ' + (pinned === sel.session ? '' : 'btn-primary')}
-                style={{ height: 28, fontSize: '0.78rem', flex: 1 }}
+                style={{ height: 28, fontSize: '0.82rem', flex: 'none' }}
                 onClick={() => void updateSettings({ pinned_session: pinned === sel.session ? null : sel.session })}
               >
                 {pinned === sel.session ? <PinOff size={12} /> : <Pin size={12} />}
                 {pinned === sel.session ? '取消固定（恢复自动跟随）' : '固定为当前会话'}
               </button>
-              <button type="button" className="btn" style={{ height: 28, fontSize: '0.78rem' }} onClick={() => setDashView('overview')}>
+              <button type="button" className="btn" style={{ height: 28, fontSize: '0.82rem', flex: 'none' }} onClick={() => setDashView('overview')}>
                 查看总览 <ChevronRight size={12} />
               </button>
             </div>
           </div>
 
-          {/* 子智能体分组 */}
+          {/* 子智能体分组（全宽 7 列宽表，列间距 12px） */}
           <div className="glass-card" style={{ padding: '13px 14px', minWidth: 0 }}>
-            <div className="row-between" style={{ marginBottom: 8 }}>
-              <div className="row gap-6">
-                <Sparkles size={14} className="t-accent" />
+            <div className="row-between" style={{ marginBottom: 8, gap: 10 }}>
+              <div className="row gap-6" style={{ whiteSpace: 'nowrap', minWidth: 0 }}>
+                <Sparkles size={14} className="t-accent" style={{ flex: 'none' }} />
                 <span style={{ fontWeight: 700, fontSize: '1.06rem', whiteSpace: 'nowrap' }}>子智能体监控</span>
                 <span className="chip chip-jade" style={{ height: 20, fontSize: '0.78rem' }}>运行中 {groups.running.length}</span>
                 <span className="chip chip-amber" style={{ height: 20, fontSize: '0.78rem' }}>等待中 {groups.waiting.length}</span>
@@ -1000,10 +834,10 @@ function SessionsView({ snapshot, selectedId }: { snapshot: SnapshotPayload; sel
               </div>
             ) : (
               <div style={{ overflowX: 'auto' }}>
-                <table className="tbl sub-tbl" style={{ fontSize: '0.84rem', whiteSpace: 'nowrap' }}>
+                <table className="tbl" style={{ fontSize: '0.88rem', whiteSpace: 'nowrap' }}>
                   <thead>
                     <tr>
-                      <th>智能体 / 角色</th>
+                      <th style={{ width: '26%' }}>智能体 / 角色</th>
                       <th>状态</th>
                       <th style={{ textAlign: 'right' }}>轮次</th>
                       <th style={{ textAlign: 'right' }}>工具</th>
@@ -1026,9 +860,9 @@ function SessionsView({ snapshot, selectedId }: { snapshot: SnapshotPayload; sel
                                     主
                                   </span>
                                 )}
-                              </div>
-                              <div className="mono tiny t-muted truncate" style={{ maxWidth: 140, marginTop: 1 }} title={a.agent_id}>
-                                {a.agent_id}
+                                <span className="mono tiny t-muted truncate" style={{ maxWidth: 180 }} title={a.agent_id}>
+                                  {a.agent_id}
+                                </span>
                               </div>
                             </td>
                             <td style={{ whiteSpace: 'nowrap' }}>
@@ -1551,13 +1385,115 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
   const h5Pts = pointsOf(cost.h5_cny, rate);
   const d7Cost = trend.windows?.d7?.cost_cny ?? cost.week_cny;
   const d7Pts = pointsOf(d7Cost, rate);
-  const dailyBars = useMemo(
-    () => trend.daily.slice(-30).map((d) => ({ label: d.day.slice(5), tip: d.day, inTok: d.in_tok, outTok: d.out_tok, turns: d.turns })),
-    [trend.daily]
-  );
-  const maxTop = Math.max(...trend.top_sessions.map((s) => s.cost_cny), 1e-9);
+  const [range, setRange] = useState<BarRange>('30d');
+  const [metric, setMetric] = useState<BarMetric>('tokens');
+  const [zoom, setZoom] = useState(false);
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  const zoomTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const dialogCloseRef = useRef<HTMLButtonElement | null>(null);
+  // 数据刷新/跨天/窗口滑动后，所选日期若已不存在则自动清除
+  useEffect(() => {
+    if (selectedDay && !trend.heatmap.some((c) => c.day === selectedDay)) setSelectedDay(null);
+  }, [selectedDay, trend.heatmap]);
+  const bars = useMemo(() => buildTrendBars(trend, { range, metric, rate }), [trend, range, metric, rate]);
+  const daySessions = trend.day_sessions ?? [];
+  const filteredDay = useMemo(() => (selectedDay ? daySessions.filter((d) => d.day === selectedDay) : []), [daySessions, selectedDay]);
+  const rankRows = selectedDay
+    ? filteredDay.map((d) => ({ session: d.session, title: d.title ?? null, turns: d.turns, in_tok: d.in_tok, out_tok: d.out_tok, cost_cny: d.cost_cny ?? 0 }))
+    : trend.top_sessions;
+  const maxTop = Math.max(...rankRows.map((s) => s.cost_cny), 1e-9);
+  // 全屏放大检视：Esc 关闭 + 焦点圈定在弹层内 + 打开时锁定背景滚动，关闭后焦点归还触发按钮
+  useEffect(() => {
+    if (!zoom) return;
+    const main = document.querySelector('main.scroll-y') as HTMLElement | null;
+    const prevOverflow = main ? main.style.overflow : '';
+    if (main) main.style.overflow = 'hidden';
+    const focusTimer = window.setTimeout(() => dialogCloseRef.current?.focus(), 0);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setZoom(false);
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const root = dialogRef.current;
+      if (!root) return;
+      const focusables = Array.from(
+        root.querySelectorAll<HTMLElement>('button:not([disabled]), [href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])')
+      ).filter((el) => el.offsetParent !== null);
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (e.shiftKey) {
+        if (active === first || !root.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !root.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener('keydown', onKey);
+      if (main) main.style.overflow = prevOverflow;
+      zoomTriggerRef.current?.focus();
+    };
+  }, [zoom]);
   const ctx = snapshot.session?.context;
   const ctxPct = ctx?.pct ?? null;
+  const RANGES: BarRange[] = ['24h', '7d', '14d', '30d'];
+  const METRICS: { key: BarMetric; label: string }[] = [
+    { key: 'tokens', label: 'Token 堆叠' },
+    { key: 'points', label: '消耗点数' },
+    { key: 'models', label: '模型占比' },
+  ];
+
+  const metricSeg = (
+    <div className="seg">
+      {METRICS.map((m) => (
+        <button key={m.key} type="button" data-active={metric === m.key} onClick={() => setMetric(m.key)}>
+          {m.label}
+        </button>
+      ))}
+    </div>
+  );
+  const rangeSeg = (
+    <div className="seg">
+      {RANGES.map((r) => (
+        <button key={r} type="button" data-active={range === r} onClick={() => setRange(r)}>
+          {RANGE_LABELS[r]}
+        </button>
+      ))}
+    </div>
+  );
+  const legendRow = (
+    <div className="row gap-8 tiny t-muted" style={{ flexWrap: 'wrap', marginBottom: 6 }}>
+      {bars.series.map((s) => {
+        const share = bars.shares.find((x) => x.key === s.key);
+        return (
+          <span key={s.key} className="row gap-4">
+            <i style={{ width: 8, height: 8, borderRadius: 2, background: s.color, display: 'inline-block' }} />
+            {metric === 'models' ? shortModel(s.name) : s.name}
+            {share && <span className="mono"> {share.share.toFixed(1)}%</span>}
+          </span>
+        );
+      })}
+      {metric !== 'models' && <span style={{ marginLeft: 'auto' }}>悬停柱子查看明细</span>}
+    </div>
+  );
+  const totalsRow = (
+    <div className="row-between tiny t-muted" style={{ marginTop: 6, gap: 8, flexWrap: 'wrap' }}>
+      <span>
+        合计 <b className="mono t-sec">{bars.totals.turns}</b> 轮 · 输入 {compactTok(bars.totals.inTok)} · 输出 {compactTok(bars.totals.outTok)} tok
+      </span>
+      <span className="mono">消耗 {fmtPoints(bars.totals.points)} 点</span>
+    </div>
+  );
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -1568,32 +1504,63 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
         <Kpi icon={<Flame size={15} />} label="当前模型倍率" value={fmtMultiplier(snapshot.multiplier)} tone="accent" sub={`${modelShort(snapshot)} · ${snapshot.cost.billing_mode} 模式`} />
       </div>
 
-      <div className="glass-card" style={{ padding: '13px 14px 10px' }}>
-        <div className="row-between" style={{ marginBottom: 4 }}>
-          <div className="row gap-6">
-            <ChartColumn size={14} className="t-accent" />
-            <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>近 30 天用量趋势</span>
-            <span className="row gap-4 tiny t-muted" style={{ marginLeft: 6 }}>
-              <i style={{ width: 8, height: 8, borderRadius: 2, background: 'rgb(var(--accent-rgb))', display: 'inline-block' }} /> 输入 tok
-              <i style={{ width: 8, height: 8, borderRadius: 2, background: 'var(--seg-skills)', display: 'inline-block', marginLeft: 6 }} /> 输出 tok
+      <div className="glass-card" style={{ padding: '13px 14px 10px', minWidth: 0 }}>
+        <div className="row-between" style={{ marginBottom: 8, gap: 10, flexWrap: 'wrap' }}>
+          <div className="row gap-8" style={{ flexWrap: 'wrap' }}>
+            <span className="row gap-6">
+              <ChartColumn size={14} className="t-accent" />
+              <span style={{ fontWeight: 700, fontSize: '1.06rem', whiteSpace: 'nowrap' }}>用量趋势</span>
             </span>
+            {metricSeg}
+            {rangeSeg}
           </div>
-          <span className="tiny t-muted">悬停柱子查看当日输入 / 输出 / 轮次</span>
+          <button ref={zoomTriggerRef} type="button" className="icon-btn" onClick={() => setZoom(true)} title="全屏放大检视" aria-label="全屏放大检视">
+            <Maximize2 size={15} />
+          </button>
         </div>
-        <BarChart data={dailyBars} height={190} viewWidth={820} />
+        {legendRow}
+        <BarChart data={bars.data} series={bars.series} height={300} formatValue={bars.formatValue} unit={bars.unit} ariaLabel="用量趋势堆叠柱状图" />
+        {totalsRow}
       </div>
 
-      {/* 热力图与压缩事件并排：各自铺满半栏，套餐额度块纵向分行避免大字号下挤压换行 */}
+      {/* 热力图与压缩事件并排：热力图格宽 clamp(14px,1.5vw,22px) 居中，点击格子筛选当日会话 */}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-        <div className="glass-card" style={{ padding: '13px 14px' }}>
-          <div className="row-between" style={{ marginBottom: 8 }}>
+        <div className="glass-card" style={{ padding: '13px 14px', minWidth: 0 }}>
+          <div className="row-between" style={{ marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
             <div className="row gap-6">
               <Layers size={14} className="t-accent" />
               <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>12 周活动热力图</span>
             </div>
-            <span className="tiny t-muted">每日 Token 消耗（1:1 格阵）</span>
+            <span className="tiny t-muted">{selectedDay ? '已筛选当日 · 再点格子或清除' : '点击格子筛选当日会话 / 轮次'}</span>
           </div>
-          <Heatmap cells={trend.heatmap} fluid gap={5} />
+          <Heatmap cells={trend.heatmap} gap={4} rate={rate} selectedDay={selectedDay} onSelectDay={setSelectedDay} />
+          {selectedDay && (
+            <div className="glass-inset" style={{ marginTop: 10, padding: '9px 11px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div className="row-between gap-8">
+                <span style={{ fontWeight: 700, fontSize: '0.9rem' }}>
+                  {selectedDay} · 当日会话
+                  <span className="t-muted" style={{ fontWeight: 400 }}> {filteredDay.length} 个 / {filteredDay.reduce((a, b) => a + b.turns, 0)} 轮</span>
+                </span>
+                <button type="button" className="chip" style={{ cursor: 'pointer', border: 'none' }} onClick={() => setSelectedDay(null)}>
+                  清除筛选 ✕
+                </button>
+              </div>
+              {filteredDay.length === 0 ? (
+                <div className="tiny t-muted">当日无会话记录（更早的日期未在本地聚合范围内）</div>
+              ) : (
+                filteredDay.slice(0, 4).map((d) => (
+                  <div key={d.session} className="row-between gap-8 tiny">
+                    <span className="truncate" style={{ fontWeight: 600 }} title={d.title ?? d.session}>
+                      {sessionLabel(d)}
+                    </span>
+                    <span className="mono t-muted" style={{ flex: 'none' }}>
+                      {d.turns} 轮 · {compactTok(d.in_tok + d.out_tok)} tok · <b className="t-sec">{fmtPoints(pointsOf(d.cost_cny ?? 0, rate))} 点</b>
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
         </div>
 
         <div className="glass-card" style={{ padding: '13px 14px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -1703,9 +1670,21 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
           <div className="row gap-6">
             <Wallet size={14} className="t-accent" />
             <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>会话消耗排行</span>
+            {selectedDay && (
+              <button type="button" className="chip chip-coral" style={{ cursor: 'pointer', border: 'none' }} onClick={() => setSelectedDay(null)} title="清除热力图日期筛选">
+                筛选：{selectedDay} ✕
+              </button>
+            )}
           </div>
-          <span className="tiny t-muted">近 30 天 · 共 {trend.top_sessions.length} 个会话</span>
+          <span className="tiny t-muted">
+            {selectedDay ? `${selectedDay} · 当日 ${rankRows.length} 个会话` : `近 30 天 · 共 ${trend.top_sessions.length} 个会话`}
+          </span>
         </div>
+        {rankRows.length === 0 ? (
+          <div className="tiny t-muted" style={{ padding: '14px 0', textAlign: 'center' }}>
+            {selectedDay ? `${selectedDay} 暂无会话记录（更早日期未在本地聚合范围内）` : '暂无会话消耗数据'}
+          </div>
+        ) : (
         <table className="tbl">
           <thead>
             <tr>
@@ -1719,7 +1698,7 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
             </tr>
           </thead>
           <tbody>
-            {trend.top_sessions.map((s, i) => (
+            {rankRows.map((s, i) => (
               <tr key={s.session}>
                 <td className="mono t-muted">{i + 1}</td>
                 <td>
@@ -1741,9 +1720,45 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
             ))}
           </tbody>
         </table>
+        )}
       </div>
 
       <ModelCompareCard compare={snapshot.compare} pricing={pricing} wide inTok={cost.today_in} outTok={cost.today_out} />
+
+      {/* 全屏放大检视弹层：92vw × 88vh，图表按容器真实像素重绘 */}
+      {zoom && (
+        <div
+          className="chart-modal"
+          ref={dialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label="用量趋势全屏放大检视"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setZoom(false);
+          }}
+        >
+          <div className="glass-card chart-modal__panel">
+            <div className="row-between" style={{ marginBottom: 8, gap: 10, flexWrap: 'wrap' }}>
+              <div className="row gap-8" style={{ flexWrap: 'wrap' }}>
+                <span className="row gap-6">
+                  <ChartColumn size={16} className="t-accent" />
+                  <span style={{ fontWeight: 700, fontSize: '1.15rem', whiteSpace: 'nowrap' }}>用量趋势 · 全屏检视</span>
+                </span>
+                {metricSeg}
+                {rangeSeg}
+              </div>
+              <button ref={dialogCloseRef} type="button" className="icon-btn" onClick={() => setZoom(false)} title="关闭（Esc）" aria-label="关闭全屏检视">
+                <X size={16} />
+              </button>
+            </div>
+            {legendRow}
+            <div style={{ position: 'relative', flex: 1, minHeight: 0 }}>
+              <BarChart fill data={bars.data} series={bars.series} formatValue={bars.formatValue} unit={bars.unit} ariaLabel="用量趋势全屏柱状图" />
+            </div>
+            {totalsRow}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1761,8 +1776,10 @@ export function DashboardWindow() {
   const setDashSession = usePowertoolsStore((s) => s.setDashSession);
   const updateSettings = usePowertoolsStore((s) => s.updateSettings);
   const refresh = usePowertoolsStore((s) => s.refresh);
-  const [agent, setAgent] = useState<AgentInfo | null>(null);
+  // agent 详情带上所属会话 id：切换会话后旧会话数据立即失效（不等新请求返回，避免旧图/旧步数闪现）
+  const [agentEntry, setAgentEntry] = useState<{ sid: string; info: AgentInfo } | null>(null);
   const [agentLoading, setAgentLoading] = useState(false);
+  const agent = agentEntry && agentEntry.sid === dashboardSessionIdOf({ snapshot, dashSession }) ? agentEntry.info : null;
   const mainRef = useRef<HTMLElement | null>(null);
   // 切换看板视图时回到顶部，避免长页面的旧滚动位置带到新页面
   useEffect(() => {
@@ -1771,20 +1788,78 @@ export function DashboardWindow() {
 
   const selectedId = dashboardSessionIdOf({ snapshot, dashSession });
   const pet = derivePetState(snapshot);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('dounai.dashboard.sidebarCollapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleSidebar = () =>
+    setSidebarCollapsed((v) => {
+      const next = !v;
+      try {
+        localStorage.setItem('dounai.dashboard.sidebarCollapsed', next ? '1' : '0');
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  const [maximized, setMaximized] = useState(false);
+  useEffect(() => {
+    if (!isTauri) return;
+    let alive = true;
+    const win = getCurrentWindow();
+    const sync = () => {
+      win
+        .isMaximized()
+        .then((m) => {
+          if (alive) setMaximized(m);
+        })
+        .catch(() => {});
+    };
+    sync();
+    const un = win.onResized(sync);
+    return () => {
+      alive = false;
+      void un.then((f) => f());
+    };
+  }, []);
+  const toggleMaximize = async () => {
+    if (!isTauri) return;
+    const win = getCurrentWindow();
+    try {
+      if (await win.isMaximized()) await win.unmaximize();
+      else await win.maximize();
+    } catch {
+      /* ignore */
+    }
+  };
+  const winAction = async (act: 'minimize' | 'close') => {
+    if (!isTauri) return;
+    try {
+      const win = getCurrentWindow();
+      if (act === 'minimize') await win.minimize();
+      else await win.close();
+    } catch {
+      /* ignore */
+    }
+  };
 
   useEffect(() => {
     let alive = true;
     if (!selectedId) {
-      setAgent(null);
+      setAgentEntry(null);
+      setAgentLoading(false);
       return;
     }
     setAgentLoading(true);
     getAgentDetail(selectedId)
       .then((info) => {
-        if (alive) setAgent(info);
+        if (alive) setAgentEntry(info && info.session === selectedId ? { sid: selectedId, info } : null);
       })
       .catch(() => {
-        if (alive) setAgent(null);
+        if (alive) setAgentEntry((prev) => (prev && prev.sid === selectedId ? null : prev));
       })
       .finally(() => {
         if (alive) setAgentLoading(false);
@@ -1828,23 +1903,29 @@ export function DashboardWindow() {
   return (
     <div className={isTauri ? undefined : 'stage'} style={{ width: '100vw', height: '100vh', padding: isTauri ? 0 : 12, boxSizing: 'border-box' }}>
       <div className="glass-shell" style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', borderRadius: 20 }}>
-        {/* 顶栏 */}
+        {/* 顶栏：侧栏折叠键 + 会话选择器 + 刷新/主题/悬浮面板 + 最小化/最大化还原/关闭到托盘 */}
         <header
-          className="row gap-10"
-          style={{ height: 52, padding: '0 14px', flex: 'none', borderBottom: '1px solid rgb(var(--ink-rgb) / 0.07)' }}
+          className="row gap-8"
+          style={{ height: 54, padding: '0 12px 0 10px', flex: 'none', borderBottom: '1px solid rgb(var(--ink-rgb) / 0.07)' }}
           data-tauri-drag-region
         >
-          <div className="row gap-8" style={{ flex: 'none' }}>
+          <button
+            type="button"
+            className="icon-btn"
+            style={{ flex: 'none', width: 32, height: 32 }}
+            onClick={toggleSidebar}
+            title={sidebarCollapsed ? '展开侧栏' : '折叠侧栏'}
+            aria-label={sidebarCollapsed ? '展开侧栏' : '折叠侧栏'}
+          >
+            {sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+          </button>
+          <div className="row gap-7" style={{ flex: 'none' }}>
             <PetAvatar mood={pet.mood} eyes={pet.mood === 'sleep' ? 'closed' : 'open'} size={26} />
-            <span style={{ fontWeight: 700, fontSize: '1.1rem', letterSpacing: '-0.01em' }}>dounai Powertools</span>
-            <span className="mono-pill" style={{ height: 19, fontSize: '0.72rem' }}>v{snapshot.version}</span>
-            <span className="chip chip-jade" style={{ height: 19, fontSize: '0.72rem' }}>
-              <i style={{ width: 5, height: 5, borderRadius: 3, background: 'rgb(var(--jade-rgb))', display: 'inline-block' }} /> 本地 · 不上传
-            </span>
+            <span style={{ fontWeight: 700, fontSize: '1.06rem', letterSpacing: '-0.01em', whiteSpace: 'nowrap' }}>dounai Powertools</span>
           </div>
 
           {/* 会话选择器 */}
-          <div className="row gap-6" style={{ marginLeft: 10, minWidth: 0 }}>
+          <div className="row gap-6" style={{ marginLeft: 8, minWidth: 0 }}>
             <Timer size={13} className="t-muted" style={{ flex: 'none' }} />
             <select
               className="select"
@@ -1868,41 +1949,55 @@ export function DashboardWindow() {
 
           <div className="grow" />
 
-          <div className="row gap-6" style={{ flex: 'none' }}>
-            <span className="mono tiny" style={{ color: 'rgb(var(--secondary-rgb))', fontWeight: 600 }} title={`今日估算消耗 ≈ ${money(snapshot.cost.today_cny, snapshot.pricing)}`}>
-              今日 {fmtPoints(pointsOf(snapshot.cost.today_cny, ptsRate))} 点
-            </span>
-            <button type="button" className="btn" style={{ height: 30, fontSize: '0.86rem', padding: '0 9px' }} onClick={() => void refresh()} title="重新读取本机会话">
-              <RefreshCw size={13} /> 刷新
+          <div className="row gap-5" style={{ flex: 'none' }}>
+            <button type="button" className="icon-btn" style={{ width: 32, height: 32 }} onClick={() => void refresh()} title="刷新（重新读取本机会话）" aria-label="刷新">
+              <RefreshCw size={15} />
             </button>
-            <button type="button" className="btn" style={{ height: 30, fontSize: '0.86rem', padding: '0 9px' }} onClick={() => void updateSettings({ theme: nextTheme })} title={`切换主题（当前：${themeLabel[snapshot.settings.theme] || snapshot.settings.theme}）`}>
-              <Palette size={13} /> {themeLabel[snapshot.settings.theme] || snapshot.settings.theme}
+            <button
+              type="button"
+              className="icon-btn"
+              style={{ width: 32, height: 32 }}
+              onClick={() => void updateSettings({ theme: nextTheme })}
+              title={`切换主题（当前：${themeLabel[snapshot.settings.theme] || snapshot.settings.theme}，点击切换到${themeLabel[nextTheme]}）`}
+              aria-label="切换主题"
+            >
+              <Palette size={15} />
             </button>
-            <button type="button" className="btn btn-primary" style={{ height: 30, fontSize: '0.86rem', padding: '0 10px' }} onClick={() => void setWindowMode('panel')} title="回到 420×640 悬浮面板">
-              <ExternalLink size={13} /> 打开面板
+            <button type="button" className="btn btn-primary" style={{ height: 30, fontSize: '0.84rem', padding: '0 10px' }} onClick={() => void setWindowMode('panel')} title="打开 480×740 悬浮面板">
+              <ExternalLink size={13} /> 面板
             </button>
             {isTauri && (
               <>
-                <span style={{ width: 1, height: 20, background: 'rgb(var(--ink-rgb) / 0.12)', margin: '0 2px' }} />
+                <span style={{ width: 1, height: 20, background: 'rgb(var(--ink-rgb) / 0.12)', margin: '0 3px' }} />
                 <button
                   type="button"
-                  className="btn"
-                  style={{ height: 30, width: 32, padding: 0, justifyContent: 'center' }}
-                  onClick={() => void getCurrentWindow().minimize()}
+                  className="icon-btn"
+                  style={{ width: 32, height: 32 }}
+                  onClick={() => void winAction('minimize')}
                   title="最小化到任务栏"
                   aria-label="最小化"
                 >
-                  <Minus size={14} />
+                  <Minus size={15} />
                 </button>
                 <button
                   type="button"
-                  className="btn"
-                  style={{ height: 30, width: 32, padding: 0, justifyContent: 'center' }}
-                  onClick={() => void getCurrentWindow().close()}
+                  className="icon-btn"
+                  style={{ width: 32, height: 32 }}
+                  onClick={() => void toggleMaximize()}
+                  title={maximized ? '还原窗口' : '最大化'}
+                  aria-label={maximized ? '还原窗口' : '最大化'}
+                >
+                  {maximized ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 32, height: 32 }}
+                  onClick={() => void winAction('close')}
                   title="关闭到系统托盘（后台继续监控）"
                   aria-label="关闭到系统托盘"
                 >
-                  <X size={14} />
+                  <X size={15} />
                 </button>
               </>
             )}
@@ -1913,14 +2008,16 @@ export function DashboardWindow() {
           {/* 左侧栏 */}
           <aside
             style={{
-              width: 264,
+              width: sidebarCollapsed ? 64 : 264,
+              transition: 'width 0.18s ease',
               flex: 'none',
               display: 'flex',
               flexDirection: 'column',
               borderRight: '1px solid rgb(var(--ink-rgb) / 0.07)',
-              padding: '10px 8px 10px',
+              padding: sidebarCollapsed ? '10px 6px' : '10px 8px 10px',
               gap: 10,
               minHeight: 0,
+              overflow: 'hidden',
             }}
           >
             {/* 导航 */}
@@ -1930,73 +2027,114 @@ export function DashboardWindow() {
                 const active = dashView === n.key;
                 const badge = n.key === 'anomalies' ? snapshot.anomalies.length : n.key === 'sessions' ? snapshot.sessions.length : null;
                 return (
-                  <button key={n.key} type="button" className="nav-item" data-active={active} onClick={() => setDashView(n.key)}>
-                    <Icon size={16} />
-                    <span className="grow" style={{ textAlign: 'left' }}>{n.label}</span>
-                    {badge !== null && badge > 0 && (
-                      <span className="chip" style={{ height: 19, fontSize: '0.84rem', padding: '0 6px' }}>{badge}</span>
+                  <button
+                    key={n.key}
+                    type="button"
+                    className="nav-item"
+                    data-active={active}
+                    onClick={() => setDashView(n.key)}
+                    title={sidebarCollapsed ? `${n.label}${badge ? ` (${badge})` : ''}` : undefined}
+                    style={sidebarCollapsed ? { justifyContent: 'center', padding: 0, gap: 0 } : undefined}
+                  >
+                    <Icon size={16} style={{ flex: 'none' }} />
+                    {!sidebarCollapsed && (
+                      <>
+                        <span className="grow" style={{ textAlign: 'left' }}>{n.label}</span>
+                        {badge !== null && badge > 0 && (
+                          <span className="chip" style={{ height: 19, fontSize: '0.84rem', padding: '0 6px' }}>{badge}</span>
+                        )}
+                      </>
                     )}
                   </button>
                 );
               })}
             </nav>
 
-            {/* 会话列表 */}
-            <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1 }}>
-              <div className="row-between" style={{ padding: '2px 6px 5px' }}>
-                <span className="tiny t-muted" style={{ fontWeight: 700, letterSpacing: '.03em' }}>
-                  会话列表
-                </span>
-                <span className="tiny t-muted">{snapshot.sessions.length}</span>
-              </div>
-              <div className="scroll-y" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 2, paddingRight: 2 }}>
-                {snapshot.sessions.map((s) => {
-                  const active = s.session === selectedId;
-                  const pinned = snapshot.settings.pinned_session === s.session;
-                  return (
-                    <button
-                      key={s.session}
-                      type="button"
-                      className="sess-item"
-                      data-active={active}
-                      onClick={() => {
-                        setDashSession(s.session);
-                        if (dashView !== 'sessions' && dashView !== 'anomalies') setDashView('overview');
-                      }}
-                      title={s.title || s.session}
-                    >
-                      <i
-                        className={s.running ? 'dot dot--running' : 'dot'}
-                        style={{ background: s.running ? undefined : s.active ? 'rgb(var(--accent-rgb))' : 'rgb(var(--muted-rgb) / 0.55)', flex: 'none' }}
-                      />
-                      <span className="grow" style={{ minWidth: 0, textAlign: 'left' }}>
-                        <span className="row gap-4" style={{ minWidth: 0 }}>
-                          <span className="truncate" style={{ fontSize: '0.94rem', fontWeight: active ? 700 : 500 }}>
-                            {sessionLabel(s)}
-                          </span>
-                          {pinned && <Pin size={9} className="t-accent" style={{ flex: 'none' }} />}
-                        </span>
-                        <span className="row gap-4 tiny t-muted" style={{ marginTop: 1 }}>
-                          <span className="mono">{s.turns} 轮</span>
-                          <span>·</span>
-                          <span className="mono" title={`估算 ≈ ${money(s.cost_cny, snapshot.pricing)}`}>{fmtPoints(pointsOf(s.cost_cny, ptsRate))} 点</span>
-                        </span>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* 桌宠状态 */}
-            <div className="glass-inset row gap-6" style={{ padding: '6px 8px', flex: 'none' }}>
-              <PetAvatar mood={pet.mood} eyes={pet.mood === 'sleep' ? 'closed' : 'open'} size={24} />
-              <div style={{ minWidth: 0 }}>
-                <div className="tiny truncate" style={{ fontWeight: 600 }} title={pet.title}>
-                  {pet.title}
+            {/* 会话列表（折叠侧栏时隐藏） */}
+            {!sidebarCollapsed && (
+              <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1 }}>
+                <div className="row-between" style={{ padding: '2px 6px 5px' }}>
+                  <span className="tiny t-muted" style={{ fontWeight: 700, letterSpacing: '.03em' }}>
+                    会话列表
+                  </span>
+                  <span className="tiny t-muted">{snapshot.sessions.length}</span>
                 </div>
-                <div className="tiny t-muted truncate">dounai v{snapshot.version} · {cur?.model || snapshot.model || '—'}</div>
+                <div className="scroll-y" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 2, paddingRight: 2 }}>
+                  {snapshot.sessions.map((s) => {
+                    const active = s.session === selectedId;
+                    const pinned = snapshot.settings.pinned_session === s.session;
+                    return (
+                      <button
+                        key={s.session}
+                        type="button"
+                        className="sess-item"
+                        data-active={active}
+                        onClick={() => {
+                          setDashSession(s.session);
+                          if (dashView !== 'sessions' && dashView !== 'anomalies') setDashView('overview');
+                        }}
+                        title={s.title || s.session}
+                      >
+                        <i
+                          className={s.running ? 'dot dot--running' : 'dot'}
+                          style={{ background: s.running ? undefined : s.active ? 'rgb(var(--accent-rgb))' : 'rgb(var(--muted-rgb) / 0.55)', flex: 'none' }}
+                        />
+                        <span className="grow" style={{ minWidth: 0, textAlign: 'left' }}>
+                          <span className="row gap-4" style={{ minWidth: 0 }}>
+                            <span className="truncate" style={{ fontSize: '0.94rem', fontWeight: active ? 700 : 500 }}>
+                              {sessionLabel(s)}
+                            </span>
+                            {pinned && <Pin size={9} className="t-accent" style={{ flex: 'none' }} />}
+                          </span>
+                          <span className="row gap-4 tiny t-muted" style={{ marginTop: 1 }}>
+                            <span className="mono">{s.turns} 轮</span>
+                            <span>·</span>
+                            <span className="mono" title={`估算 ≈ ${money(s.cost_cny, snapshot.pricing)}`}>{fmtPoints(pointsOf(s.cost_cny, ptsRate))} 点</span>
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
+            )}
+            {sidebarCollapsed && <div className="grow" />}
+
+            {/* 底部状态卡：桌宠状态 + 版本 / 本地·不上传 / 今日点数 */}
+            <div
+              className="glass-inset"
+              style={
+                sidebarCollapsed
+                  ? { padding: '6px 0', display: 'flex', justifyContent: 'center', flex: 'none' }
+                  : { padding: '7px 9px', display: 'flex', flexDirection: 'column', gap: 5, flex: 'none', minWidth: 0 }
+              }
+            >
+              {sidebarCollapsed ? (
+                <span title={`${pet.title} · dounai v${snapshot.version} · 本地·不上传`}>
+                  <PetAvatar mood={pet.mood} eyes={pet.mood === 'sleep' ? 'closed' : 'open'} size={26} />
+                </span>
+              ) : (
+                <>
+                  <div className="row gap-6" style={{ minWidth: 0 }}>
+                    <PetAvatar mood={pet.mood} eyes={pet.mood === 'sleep' ? 'closed' : 'open'} size={26} />
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div className="tiny truncate" style={{ fontWeight: 600 }} title={pet.title}>
+                        {pet.title}
+                      </div>
+                      <div className="tiny t-muted truncate" title={`${cur?.model || snapshot.model || '—'} · 今日 ${fmtPoints(pointsOf(snapshot.cost.today_cny, ptsRate))} 点`}>
+                        今日 {fmtPoints(pointsOf(snapshot.cost.today_cny, ptsRate))} 点 · {cur?.model || snapshot.model || '—'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="row gap-5 tiny t-muted" style={{ whiteSpace: 'nowrap' }}>
+                    <span className="mono">v{snapshot.version}</span>
+                    <span>·</span>
+                    <span className="row gap-3" style={{ color: 'rgb(var(--jade-rgb))', fontWeight: 600 }}>
+                      <i style={{ width: 5, height: 5, borderRadius: 3, background: 'rgb(var(--jade-rgb))', display: 'inline-block' }} /> 本地 · 不上传
+                    </span>
+                  </div>
+                </>
+              )}
             </div>
           </aside>
 
@@ -2014,7 +2152,7 @@ export function DashboardWindow() {
                   </div>
                   <span className="tiny t-muted">会话详情 · {snapshot.generated_at}</span>
                 </div>
-                <OverviewView snapshot={snapshot} agent={agent} />
+                <OverviewView key={selectedId} snapshot={snapshot} agent={agent} />
               </>
             )}
             {dashView === 'sessions' && <SessionsView snapshot={snapshot} selectedId={selectedId} />}

@@ -104,6 +104,8 @@ pub fn run() -> Result<(), String> {
             desktop::hotkeys::register(&handle);
             // 初始材质（warm 主题 + Acrylic；真实主题会在首轮快照后按设置重新应用）
             desktop::vibrancy::apply_theme(&handle, "warm", true);
+            // 恢复上次窗口几何（面板 480×740 记忆尺寸 / 看板自适应工作区与最大化状态）
+            desktop::geometry::restore(&handle);
             // 主面板贴屏幕右侧偏上（不遮挡豆包对话输入区）
             let _ = desktop::windows::set_mode(&handle, "panel");
             // 后台线程：runtime 命令、监听脏标记、定时刷新快照并 emit dounai://snapshot
@@ -111,13 +113,27 @@ pub fn run() -> Result<(), String> {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // 调整窗口大小时同步更新圆角区域，避免圆角裁剪停留在旧尺寸
-            #[cfg(target_os = "windows")]
+            // 调整窗口大小时同步更新圆角区域；并记忆面板 / 看板宽高与最大化状态
             if let tauri::WindowEvent::Resized(_) = event {
+                #[cfg(target_os = "windows")]
                 if let Some(radius) = desktop::vibrancy::corner_radius(window.label()) {
                     if let (Ok(h), Ok(sz), Ok(sf)) = (window.hwnd(), window.outer_size(), window.scale_factor()) {
                         desktop::vibrancy::clip_window_region(h.0, sz.width, sz.height, radius, sf);
                     }
+                }
+                if let Some(w) = window.app_handle().get_webview_window(window.label()) {
+                    desktop::geometry::on_resized(&w);
+                }
+            }
+            if let tauri::WindowEvent::Moved(_) = event {
+                #[cfg(target_os = "windows")]
+                if let Some(radius) = desktop::vibrancy::corner_radius(window.label()) {
+                    if let (Ok(h), Ok(sz), Ok(sf)) = (window.hwnd(), window.outer_size(), window.scale_factor()) {
+                        desktop::vibrancy::clip_window_region(h.0, sz.width, sz.height, radius, sf);
+                    }
+                }
+                if let Some(w) = window.app_handle().get_webview_window(window.label()) {
+                    desktop::geometry::on_moved(&w);
                 }
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {

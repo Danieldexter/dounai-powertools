@@ -104,6 +104,29 @@ pub struct AggRow {
     pub turns: i64,
 }
 
+/// 趋势聚合桶：保留模型维度与「显式缓存 / 估算缓存」拆分，供引擎按真实计费口径算费用。
+#[derive(Clone, Debug, Default)]
+pub struct DayModelBucket {
+    pub day: String,
+    pub model: String,
+    pub agg: AggRow,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HourModelBucket {
+    pub h: i64,
+    pub model: String,
+    pub agg: AggRow,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DaySessionModelBucket {
+    pub day: String,
+    pub session: String,
+    pub model: String,
+    pub agg: AggRow,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SampleRow {
     pub ts: f64,
@@ -400,16 +423,33 @@ impl HistoryStore {
         out
     }
 
-    pub fn daily(&self) -> Vec<DailyRow> {
+    /// 按「本地日期 × 模型」聚合，保留显式缓存/估算缓存拆分。
+    pub fn daily(&self) -> Vec<DayModelBucket> {
         let mut out = Vec::new();
         let Ok(mut stmt) = self.conn.prepare(
             "SELECT date(ts,'unixepoch','localtime') d, COALESCE(model,'') m, COALESCE(SUM(in_tok),0), \
-             COALESCE(SUM(out_tok),0), COUNT(*) FROM turns_v2 GROUP BY d, m ORDER BY d, m",
+             COALESCE(SUM(out_tok),0), \
+             COALESCE(SUM(CASE WHEN cache_explicit=1 THEN in_tok ELSE 0 END),0), \
+             COALESCE(SUM(CASE WHEN cache_explicit=1 THEN cache_in_tok ELSE 0 END),0), \
+             COALESCE(SUM(CASE WHEN cache_explicit=1 THEN 0 ELSE in_tok END),0), COUNT(*) \
+             FROM turns_v2 GROUP BY d, m ORDER BY d, m",
         ) else {
             return out;
         };
         let rows = stmt.query_map([], |r| {
-            Ok(DailyRow { day: r.get(0)?, model: r.get(1)?, in_tok: r.get(2)?, out_tok: r.get(3)?, turns: r.get(4)? })
+            Ok(DayModelBucket {
+                day: r.get(0)?,
+                model: r.get(1)?,
+                agg: AggRow {
+                    in_tok: r.get(2)?,
+                    out_tok: r.get(3)?,
+                    explicit_in: r.get(4)?,
+                    explicit_cache: r.get(5)?,
+                    est_in_base: r.get(6)?,
+                    turns: r.get(7)?,
+                    ..AggRow::default()
+                },
+            })
         });
         if let Ok(rows) = rows {
             out.extend(rows.filter_map(|x| x.ok()));
@@ -417,17 +457,34 @@ impl HistoryStore {
         out
     }
 
-    pub fn hourly_on(&self, local_day: &str) -> Vec<HourlyRow> {
+    /// 某本地日按「小时 × 模型」聚合，保留显式缓存/估算缓存拆分。
+    pub fn hourly_on(&self, local_day: &str) -> Vec<HourModelBucket> {
         let mut out = Vec::new();
         let Ok(mut stmt) = self.conn.prepare(
-            "SELECT CAST(strftime('%H', ts,'unixepoch','localtime') AS INTEGER) h, COALESCE(SUM(in_tok),0), \
-             COALESCE(SUM(out_tok),0), COUNT(*) FROM turns_v2 WHERE date(ts,'unixepoch','localtime') = ?1 \
-             GROUP BY h ORDER BY h",
+            "SELECT CAST(strftime('%H', ts,'unixepoch','localtime') AS INTEGER) h, COALESCE(model,'') m, \
+             COALESCE(SUM(in_tok),0), COALESCE(SUM(out_tok),0), \
+             COALESCE(SUM(CASE WHEN cache_explicit=1 THEN in_tok ELSE 0 END),0), \
+             COALESCE(SUM(CASE WHEN cache_explicit=1 THEN cache_in_tok ELSE 0 END),0), \
+             COALESCE(SUM(CASE WHEN cache_explicit=1 THEN 0 ELSE in_tok END),0), COUNT(*) \
+             FROM turns_v2 WHERE date(ts,'unixepoch','localtime') = ?1 \
+             GROUP BY h, m ORDER BY h, m",
         ) else {
             return out;
         };
         let rows = stmt.query_map(params![local_day], |r| {
-            Ok(HourlyRow { h: r.get(0)?, in_tok: r.get(1)?, out_tok: r.get(2)?, turns: r.get(3)? })
+            Ok(HourModelBucket {
+                h: r.get(0)?,
+                model: r.get(1)?,
+                agg: AggRow {
+                    in_tok: r.get(2)?,
+                    out_tok: r.get(3)?,
+                    explicit_in: r.get(4)?,
+                    explicit_cache: r.get(5)?,
+                    est_in_base: r.get(6)?,
+                    turns: r.get(7)?,
+                    ..AggRow::default()
+                },
+            })
         });
         if let Ok(rows) = rows {
             out.extend(rows.filter_map(|x| x.ok()));
@@ -470,15 +527,70 @@ impl HistoryStore {
             .unwrap_or_default()
     }
 
-    pub fn heatmap_since(&self, since_ts: f64) -> Vec<(String, i64, i64, i64)> {
+    /// 近 N 天按「本地日期 × 模型」聚合，保留显式缓存/估算缓存拆分。
+    pub fn heatmap_since(&self, since_ts: f64) -> Vec<DayModelBucket> {
         let mut out = Vec::new();
         let Ok(mut stmt) = self.conn.prepare(
-            "SELECT date(ts,'unixepoch','localtime') d, COALESCE(SUM(in_tok),0), COALESCE(SUM(out_tok),0), COUNT(*) \
-             FROM turns_v2 WHERE ts >= ?1 GROUP BY d ORDER BY d",
+            "SELECT date(ts,'unixepoch','localtime') d, COALESCE(model,'') m, COALESCE(SUM(in_tok),0), \
+             COALESCE(SUM(out_tok),0), \
+             COALESCE(SUM(CASE WHEN cache_explicit=1 THEN in_tok ELSE 0 END),0), \
+             COALESCE(SUM(CASE WHEN cache_explicit=1 THEN cache_in_tok ELSE 0 END),0), \
+             COALESCE(SUM(CASE WHEN cache_explicit=1 THEN 0 ELSE in_tok END),0), COUNT(*) \
+             FROM turns_v2 WHERE ts >= ?1 GROUP BY d, m ORDER BY d, m",
         ) else {
             return out;
         };
-        let rows = stmt.query_map(params![since_ts], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)));
+        let rows = stmt.query_map(params![since_ts], |r| {
+            Ok(DayModelBucket {
+                day: r.get(0)?,
+                model: r.get(1)?,
+                agg: AggRow {
+                    in_tok: r.get(2)?,
+                    out_tok: r.get(3)?,
+                    explicit_in: r.get(4)?,
+                    explicit_cache: r.get(5)?,
+                    est_in_base: r.get(6)?,
+                    turns: r.get(7)?,
+                    ..AggRow::default()
+                },
+            })
+        });
+        if let Ok(rows) = rows {
+            out.extend(rows.filter_map(|x| x.ok()));
+        }
+        out
+    }
+
+    /// 近 N 天按「本地日期 × 会话 × 模型」聚合，用于热力图点击后筛选当日会话（保留缓存拆分）。
+    pub fn day_sessions_since(&self, since_ts: f64) -> Vec<DaySessionModelBucket> {
+        let mut out = Vec::new();
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT date(ts,'unixepoch','localtime') d, session_id, COALESCE(model,'') m, \
+             COALESCE(SUM(in_tok),0), COALESCE(SUM(out_tok),0), \
+             COALESCE(SUM(CASE WHEN cache_explicit=1 THEN in_tok ELSE 0 END),0), \
+             COALESCE(SUM(CASE WHEN cache_explicit=1 THEN cache_in_tok ELSE 0 END),0), \
+             COALESCE(SUM(CASE WHEN cache_explicit=1 THEN 0 ELSE in_tok END),0), COUNT(*) \
+             FROM turns_v2 WHERE ts >= ?1 \
+             GROUP BY d, session_id, m ORDER BY d, session_id, m",
+        ) else {
+            return out;
+        };
+        let rows = stmt.query_map(params![since_ts], |r| {
+            Ok(DaySessionModelBucket {
+                day: r.get(0)?,
+                session: r.get(1)?,
+                model: r.get(2)?,
+                agg: AggRow {
+                    in_tok: r.get(3)?,
+                    out_tok: r.get(4)?,
+                    explicit_in: r.get(5)?,
+                    explicit_cache: r.get(6)?,
+                    est_in_base: r.get(7)?,
+                    turns: r.get(8)?,
+                    ..AggRow::default()
+                },
+            })
+        });
         if let Ok(rows) = rows {
             out.extend(rows.filter_map(|x| x.ok()));
         }
@@ -641,5 +753,62 @@ mod tests {
         assert_eq!(rows[1].out_tokens, 80);
         store.prune_samples(1020.0);
         assert_eq!(store.samples_since("s1", 0.0).len(), 1);
+    }
+
+    #[test]
+    fn trend_buckets_keep_explicit_cache_and_model_split() {
+        let store = HistoryStore::open_in_memory().unwrap();
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO turns_v2(session_id,agent,seq,ts,in_tok,out_tok,cache_in_tok,cache_explicit,tools,tool_list,summary,flags,model,errored) VALUES \
+                 ('s1','a',1,1000.0,100,50,40,1,0,'[]','','[]','m1',0), \
+                 ('s1','a',2,1060.0,200,60,0,0,0,'[]','','[]','m1',0), \
+                 ('s2','a',1,1000.0,300,70,100,1,0,'[]','','[]','m2',0);",
+            )
+            .unwrap();
+        let day: String = store
+            .conn
+            .query_row("SELECT date(1000,'unixepoch','localtime')", [], |r| r.get(0))
+            .unwrap();
+
+        // daily：按 (day, model) 分组，保留显式缓存与估算基数拆分
+        let daily = store.daily();
+        assert_eq!(daily.len(), 2);
+        let m1 = daily.iter().find(|b| b.model == "m1").unwrap();
+        assert_eq!(m1.agg.in_tok, 300);
+        assert_eq!(m1.agg.out_tok, 110);
+        assert_eq!(m1.agg.explicit_in, 100);
+        assert_eq!(m1.agg.explicit_cache, 40);
+        assert_eq!(m1.agg.est_in_base, 200);
+        assert_eq!(m1.agg.turns, 2);
+
+        // hourly：按 (hour, model) 分组，可按 model 合并回小时
+        let hourly = store.hourly_on(&day);
+        let h_m1_in: i64 = hourly.iter().filter(|b| b.model == "m1").map(|b| b.agg.in_tok).sum();
+        assert_eq!(h_m1_in, 300);
+        let h_m2 = hourly.iter().find(|b| b.model == "m2").unwrap();
+        assert_eq!(h_m2.agg.in_tok, 300);
+        assert_eq!(h_m2.agg.explicit_cache, 100);
+
+        // heatmap：按 (day, model) 分组，token 合计与原始数据一致
+        let heat = store.heatmap_since(0.0);
+        assert_eq!(heat.len(), 2);
+        let total_tokens: i64 = heat.iter().map(|b| b.agg.in_tok + b.agg.out_tok).sum();
+        assert_eq!(total_tokens, 780);
+        let total_turns: i64 = heat.iter().map(|b| b.agg.turns).sum();
+        assert_eq!(total_turns, 3);
+
+        // day_sessions：按 (day, session, model) 分组
+        let ds = store.day_sessions_since(0.0);
+        assert_eq!(ds.len(), 2);
+        let s1 = ds.iter().find(|b| b.session == "s1").unwrap();
+        assert_eq!(s1.day, day);
+        assert_eq!(s1.agg.in_tok, 300);
+        assert_eq!(s1.agg.explicit_cache, 40);
+        assert_eq!(s1.agg.est_in_base, 200);
+        let s2 = ds.iter().find(|b| b.session == "s2").unwrap();
+        assert_eq!(s2.agg.explicit_in, 300);
+        assert_eq!(s2.agg.explicit_cache, 100);
     }
 }

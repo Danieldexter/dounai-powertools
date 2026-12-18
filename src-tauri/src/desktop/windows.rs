@@ -1,4 +1,4 @@
-//! 多窗口形态管理：panel 420×640 / dashboard 1280×800 / pill 340×52 / pet 150×200 / dock 8×86。
+//! 多窗口形态管理：panel 480×740（可缩放 440–680 × 600–1000，记忆尺寸）/ dashboard 1440×900（首开按工作区自适应，记忆几何与最大化）/ pill 340×52 / pet 150×200 / dock 8×86。
 //! `set_window_mode` IPC、托盘菜单、全局热键与 runtime 命令文件共用这里的逻辑。
 
 use crate::AppState;
@@ -93,9 +93,13 @@ fn position_for_mode(w: &WebviewWindow, mode: &str, dock_left: bool) {
             move_physical(w, x, y);
         }
         "panel" => {
-            // 主面板：屏幕右侧偏上（不遮挡豆包对话输入区）
-            let x = mx + mw - (420.0 + 28.0) * sf;
-            let y = my + (mh - 640.0 * sf) / 2.0;
+            // 主面板：按实际外框尺寸贴屏幕右侧偏上（不遮挡豆包对话输入区），垂直居中
+            let (aw, ah) = w
+                .outer_size()
+                .map(|s| (s.width as f64, s.height as f64))
+                .unwrap_or((480.0 * sf, 740.0 * sf));
+            let x = mx + mw - aw - 28.0 * sf;
+            let y = my + ((mh - ah) / 2.0).max(24.0 * sf);
             move_physical(w, x, y);
         }
         _ => {}

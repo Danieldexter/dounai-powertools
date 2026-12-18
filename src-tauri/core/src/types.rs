@@ -161,6 +161,9 @@ pub struct UserSettings {
     pub always_on_top: bool,
     /// comfortable | compact
     pub density: String,
+    /// 全局 UI 缩放百分比：90 / 100 / 115 / 130（默认 115）
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f64,
     pub auto_start: bool,
     pub hotkey_panel: String,
     pub hotkey_pet_click_through: String,
@@ -178,6 +181,10 @@ fn default_plan_quota_points() -> f64 {
 
 fn default_points_per_cny() -> f64 {
     100.0
+}
+
+fn default_ui_scale() -> f64 {
+    115.0
 }
 
 impl Default for UserSettings {
@@ -206,6 +213,7 @@ impl Default for UserSettings {
             pet_click_open: true,
             always_on_top: true,
             density: "comfortable".into(),
+            ui_scale: default_ui_scale(),
             auto_start: false,
             hotkey_panel: "Alt+Shift+P".into(),
             hotkey_pet_click_through: "Alt+Shift+W".into(),
@@ -715,6 +723,9 @@ pub struct DailyRow {
     pub in_tok: i64,
     pub out_tok: i64,
     pub turns: i64,
+    /// 按当前模型价目估算的当日费用（CNY），由 engine 填充
+    #[serde(default)]
+    pub cost_cny: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -723,6 +734,9 @@ pub struct HourlyRow {
     pub in_tok: i64,
     pub out_tok: i64,
     pub turns: i64,
+    /// 按当前模型价目估算的该小时费用（CNY），由 engine 填充
+    #[serde(default)]
+    pub cost_cny: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -772,6 +786,22 @@ pub struct TrendData {
     pub windows: BTreeMap<String, WindowInfo>,
     pub compact_events: Vec<CompactEvent>,
     pub heatmap: Vec<HeatCell>,
+    /// 近 12 周按「日期 × 会话」聚合，用于热力图点击筛选当日会话
+    #[serde(default)]
+    pub day_sessions: Vec<DaySessionRow>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct DaySessionRow {
+    pub day: String,
+    pub session: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    pub in_tok: i64,
+    pub out_tok: i64,
+    pub turns: i64,
+    #[serde(default)]
+    pub cost_cny: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]

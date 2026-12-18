@@ -1,5 +1,6 @@
 //! 桌面壳运行时：托盘、多窗口形态、材质、文件监听、热键与后台刷新线程。
 
+pub mod geometry;
 pub mod hotkeys;
 pub mod tray;
 pub mod vibrancy;

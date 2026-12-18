@@ -279,21 +279,42 @@
   background: rgb(var(--track-rgb) / 0.1);
   overflow: hidden;
 }
-.progress > i {
+.progress > i,
+.progress > span {
   display: block;
   height: 100%;
   border-radius: inherit;
   background: linear-gradient(90deg, rgb(var(--accent-rgb)) 0%, rgb(var(--accent-rgb) / 0.75) 100%);
   transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
 }
-.progress--jade > i {
+.progress--jade > i,
+.progress--jade > span {
   background: linear-gradient(90deg, rgb(var(--jade-rgb)) 0%, rgb(var(--jade-rgb) / 0.72) 100%);
 }
-.progress--amber > i {
+.progress--amber > i,
+.progress--amber > span {
   background: linear-gradient(90deg, rgb(var(--amber-rgb)) 0%, rgb(var(--amber-rgb) / 0.72) 100%);
 }
-.progress--coral > i {
+.progress--coral > i,
+.progress--coral > span {
   background: linear-gradient(90deg, rgb(var(--coral-rgb)) 0%, rgb(var(--coral-rgb) / 0.72) 100%);
+}
+
+/* 火花线悬停读数浮标 */
+.spark-tip {
+  position: absolute;
+  z-index: 30;
+  pointer-events: none;
+  white-space: nowrap;
+  padding: 3px 8px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: rgb(var(--ink-rgb));
+  background: rgb(var(--card-rgb) / 0.94);
+  border: 1px solid rgb(var(--rim-edge));
+  box-shadow: 0 6px 18px rgb(var(--shadow-rgb) / 0.18);
+  backdrop-filter: blur(10px) saturate(140%);
 }
 
 /* ---------- 4 色光学棱镜上下文条 ---------- */
@@ -612,12 +633,12 @@ mark.hl {
   font-weight: 600;
   font-size: 0.84rem;
   color: rgb(var(--muted-rgb));
-  padding: 6px 8px;
+  padding: 7px 12px;
   border-bottom: 1px solid rgb(var(--ink-rgb) / 0.08);
   white-space: nowrap;
 }
 .tbl td {
-  padding: 6px 8px;
+  padding: 8px 12px;
   border-bottom: 1px solid rgb(var(--ink-rgb) / 0.05);
   vertical-align: middle;
 }
@@ -627,11 +648,11 @@ mark.hl {
 .tbl tr.row-hover:hover td {
   background: rgb(var(--ink-rgb) / 0.035);
 }
-/* 子智能体宽表在大字号下收紧单元格左右留白，保证 7 列完整不滚动 */
+/* 子智能体宽表已占满整行，单元格保持 12px 左右留白，7 列完整不滚动不换行 */
 .sub-tbl th,
 .sub-tbl td {
-  padding-left: 6px;
-  padding-right: 6px;
+  padding-left: 12px;
+  padding-right: 12px;
 }
 
 /* 左侧导航（看板） */
@@ -850,4 +871,140 @@ mark.hl {
 }
 .anom-item + .anom-item {
   margin-top: 5px;
+}
+
+/* ============ P1 图表：热力图 / 全屏放大检视 / 步级图横向滚动 ============ */
+
+/* 12 周热力图：格宽 clamp(14px, 1.5vw, 22px) 居中，不再被半栏拉伸 */
+.heat-wrap {
+  --heat-cell: clamp(14px, 1.5vw, 22px);
+  --heat-gap: 3px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+}
+.heat-grid {
+  display: grid;
+  grid-template-columns: 16px repeat(12, var(--heat-cell));
+  grid-auto-rows: var(--heat-cell);
+  column-gap: var(--heat-gap);
+  row-gap: var(--heat-gap);
+  width: fit-content;
+}
+.heat-grid:first-child {
+  grid-auto-rows: auto;
+}
+.heat-cell {
+  display: block;
+  width: var(--heat-cell);
+  height: var(--heat-cell);
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.05);
+  background: rgb(var(--ink-rgb) / 0.055);
+  cursor: pointer;
+  transition: transform 0.1s ease, box-shadow 0.1s ease, outline-color 0.1s ease;
+}
+.heat-cell:hover {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 1.5px rgb(var(--ink-rgb) / 0.35);
+  position: relative;
+  z-index: 2;
+}
+.heat-cell.is-selected {
+  position: relative;
+  z-index: 2;
+  box-shadow: 0 0 0 2px rgb(var(--accent-rgb)), 0 0 0 4px rgb(var(--accent-rgb) / 0.25);
+}
+.heat-cell--future {
+  pointer-events: none;
+  cursor: default;
+  background: transparent;
+  border-color: transparent;
+}
+.heat-tip {
+  font-size: 0.8rem;
+  padding: 6px 10px;
+  border-radius: 10px;
+}
+
+/* 柱状图「全屏放大检视」弹层：92vw × 88vh */
+.chart-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 22px;
+  background: rgb(8 10 18 / 0.46);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  animation: chart-modal-in 0.14s ease-out;
+}
+.chart-modal__panel {
+  width: 92vw;
+  height: 88vh;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 18px 22px 14px;
+  box-shadow: 0 28px 70px -24px rgb(0 0 0 / 0.55);
+}
+/* 弹层必须近乎不透明：普通 .glass-card 的 0.58 透明底会让背后页面透出来，降低图表可读性 */
+.chart-modal .glass-card.chart-modal__panel {
+  background: rgb(var(--surface-rgb) / 0.985);
+  border-color: rgb(var(--ink-rgb) / 0.12);
+  -webkit-backdrop-filter: blur(26px) saturate(140%);
+  backdrop-filter: blur(26px) saturate(140%);
+}
+[data-theme="obsidian"] .chart-modal .glass-card.chart-modal__panel {
+  background: rgb(var(--surface-rgb) / 0.985);
+}
+@keyframes chart-modal-in {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* 步级图横向滚动条（步数 >60 或放大后） */
+.step-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(var(--ink-rgb) / 0.22) transparent;
+}
+.step-scroll::-webkit-scrollbar {
+  height: 8px;
+}
+.step-scroll::-webkit-scrollbar-thumb {
+  background: rgb(var(--ink-rgb) / 0.2);
+  border-radius: 999px;
+}
+.step-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgb(var(--ink-rgb) / 0.34);
+}
+.step-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* 实色 / 减少透明模式：磨砂浮标关闭背景模糊，与 glass.css 的 solid、reduced-transparency 规则对齐 */
+[data-solid="true"] .chart-tip,
+[data-solid="true"] .spark-tip,
+[data-solid="true"] .heat-tip {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+@media (prefers-reduced-transparency: reduce) {
+  .chart-tip,
+  .spark-tip,
+  .heat-tip {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }

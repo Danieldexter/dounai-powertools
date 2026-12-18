@@ -380,6 +380,14 @@ impl CoreEngine {
         agg_cost_cny(&ctx, row)
     }
 
+    /// 聚合桶计费：优先用该行记录里的真实模型名（同一日期/会话里可能混用多个模型），
+    /// 空模型才回退当前解析模型；与单轮 / 窗口 / 排行共用 `agg_cost_cny`（识别显式缓存）。
+    fn bucket_cost(&self, row_model: &str, fallback: Option<&str>, agg: &AggRow) -> f64 {
+        let m = if row_model.trim().is_empty() { fallback } else { Some(row_model) };
+        let ctx = self.ctx(m);
+        agg_cost_cny(&ctx, agg)
+    }
+
     fn main_agent_of<'a>(agents: &'a [AgentInfo], sid: &str) -> Option<&'a AgentInfo> {
         agents.iter().filter(|a| a.session == sid).max_by_key(|a| a.assistant_turns)
     }
@@ -618,8 +626,64 @@ impl CoreEngine {
         }
 
         // ---- 趋势 ----
+        // 所有费用桶均按「模型 × 显式缓存/估算缓存」在 Rust 侧用 agg_cost_cny 计价，与单轮/当前会话/窗口口径一致
         let today = fmt_local_date(now);
-        let hourly = self.store.hourly_on(&today);
+        let hourly_buckets = self.store.hourly_on(&today);
+        let daily_buckets = self.store.daily();
+        let day_sessions_since = local_midnight(now) - 83.0 * 86400.0;
+        let ds_buckets = self.store.day_sessions_since(day_sessions_since);
+
+        let daily: Vec<DailyRow> = daily_buckets
+            .into_iter()
+            .map(|b| {
+                let cost = self.bucket_cost(&b.model, model.as_deref(), &b.agg);
+                DailyRow {
+                    day: b.day,
+                    model: b.model,
+                    in_tok: b.agg.in_tok,
+                    out_tok: b.agg.out_tok,
+                    turns: b.agg.turns,
+                    cost_cny: cost,
+                }
+            })
+            .collect();
+
+        let hourly: Vec<HourlyRow> = {
+            let mut map: BTreeMap<i64, HourlyRow> = BTreeMap::new();
+            for b in hourly_buckets {
+                let cost = self.bucket_cost(&b.model, model.as_deref(), &b.agg);
+                let e = map.entry(b.h).or_insert_with(|| HourlyRow { h: b.h, in_tok: 0, out_tok: 0, turns: 0, cost_cny: 0.0 });
+                e.in_tok += b.agg.in_tok;
+                e.out_tok += b.agg.out_tok;
+                e.turns += b.agg.turns;
+                e.cost_cny += cost;
+            }
+            map.into_values().collect()
+        };
+
+        let day_sessions: Vec<DaySessionRow> = {
+            let mut map: BTreeMap<(String, String), DaySessionRow> = BTreeMap::new();
+            for b in ds_buckets {
+                let cost = self.bucket_cost(&b.model, model.as_deref(), &b.agg);
+                let e = map.entry((b.day.clone(), b.session.clone())).or_insert_with(|| DaySessionRow {
+                    title: rev_titles.get(&b.session).cloned(),
+                    cost_cny: 0.0,
+                    day: b.day.clone(),
+                    session: b.session.clone(),
+                    in_tok: 0,
+                    out_tok: 0,
+                    turns: 0,
+                });
+                e.in_tok += b.agg.in_tok;
+                e.out_tok += b.agg.out_tok;
+                e.turns += b.agg.turns;
+                e.cost_cny += cost;
+            }
+            let mut rows: Vec<DaySessionRow> = map.into_values().collect();
+            rows.sort_by(|a, b| a.day.cmp(&b.day).then_with(|| b.out_tok.cmp(&a.out_tok)));
+            rows
+        };
+
         let mut top_sessions = self.store.top_sessions(8);
         for ts in top_sessions.iter_mut() {
             ts.title = rev_titles.get(&ts.session).cloned();
@@ -646,26 +710,27 @@ impl CoreEngine {
         };
         let heatmap_since = local_midnight(now) - 83.0 * 86400.0;
         let heatmap: Vec<HeatCell> = {
-            let ctx_borrow = self.ctx(model.as_deref());
-            self.store
-                .heatmap_since(heatmap_since)
-                .into_iter()
-                .map(|(day, in_tok, out_tok, turns)| HeatCell {
-                    day,
-                    tokens: in_tok + out_tok,
-                    cost_cny: tokens_cost(&ctx_borrow, in_tok, out_tok),
-                    turns,
-                })
-                .collect()
+            let mut map: BTreeMap<String, HeatCell> = BTreeMap::new();
+            for b in self.store.heatmap_since(heatmap_since) {
+                let cost = self.bucket_cost(&b.model, model.as_deref(), &b.agg);
+                let e = map
+                    .entry(b.day.clone())
+                    .or_insert_with(|| HeatCell { day: b.day.clone(), tokens: 0, cost_cny: 0.0, turns: 0 });
+                e.tokens += b.agg.in_tok + b.agg.out_tok;
+                e.turns += b.agg.turns;
+                e.cost_cny += cost;
+            }
+            map.into_values().collect()
         };
         let trend = TrendData {
-            daily: self.store.daily(),
+            daily,
             hourly,
             top_sessions,
             totals: self.store.trend_totals(),
             windows,
             compact_events: self.store.compact_events(8),
             heatmap,
+            day_sessions,
         };
 
         // ---- 速度 / 燃烧率（依赖 samples）----

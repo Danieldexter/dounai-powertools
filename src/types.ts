@@ -73,6 +73,8 @@ export interface UserSettings {
   pet_click_through: boolean;
   pet_click_open: boolean;
   always_on_top: boolean;
+  /** 全局 UI 缩放百分比：90 / 100 / 115 / 130，默认 115 */
+  ui_scale: number;
   density: 'comfortable' | 'compact' | string;
   auto_start: boolean;
   hotkey_panel: string;
@@ -331,6 +333,7 @@ export interface DailyRow {
   in_tok: number;
   out_tok: number;
   turns: number;
+  cost_cny?: number;
 }
 
 export interface HourlyRow {
@@ -338,6 +341,17 @@ export interface HourlyRow {
   in_tok: number;
   out_tok: number;
   turns: number;
+  cost_cny?: number;
+}
+
+export interface DaySessionRow {
+  day: string;
+  session: string;
+  title?: string | null;
+  in_tok: number;
+  out_tok: number;
+  turns: number;
+  cost_cny?: number;
 }
 
 export interface TopSessionRow {
@@ -380,6 +394,7 @@ export interface TrendData {
   windows: Record<string, WindowInfo>;
   compact_events: CompactEvent[];
   heatmap: HeatCell[];
+  day_sessions?: DaySessionRow[];
 }
 
 export interface SpeedPoint {

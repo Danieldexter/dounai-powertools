@@ -37,6 +37,12 @@ pub fn sanitize(mut s: UserSettings) -> UserSettings {
     if !matches!(s.dock_edge.as_str(), "left" | "right") {
         s.dock_edge = "right".into();
     }
+    let sc = s.ui_scale.round();
+    if !matches!(sc as i64, 90 | 100 | 115 | 130) {
+        s.ui_scale = 115.0;
+    } else {
+        s.ui_scale = sc;
+    }
     for v in [&mut s.daily_budget, &mut s.monthly_budget, &mut s.quota_h5_budget, &mut s.quota_week_budget, &mut s.plan_quota_points, &mut s.billing_multiplier] {
         if !v.is_finite() || *v < 0.0 {
             *v = 0.0;
@@ -108,6 +114,15 @@ pub fn apply_patch(s: &mut UserSettings, patch: &Value) -> Result<Vec<String>, S
                 if let Some(x) = v.as_str() {
                     if matches!(x, "left" | "right") {
                         s.dock_edge = x.into();
+                        applied.push(k.clone());
+                    }
+                }
+            }
+            "ui_scale" => {
+                if let Some(x) = f64_of(v) {
+                    let r = x.round();
+                    if (r - x).abs() < 0.01 && matches!(r as i64, 90 | 100 | 115 | 130) {
+                        s.ui_scale = r;
                         applied.push(k.clone());
                     }
                 }
@@ -245,6 +260,11 @@ mod tests {
         apply_patch(&mut s, &json!({"plan_quota_points": -5, "points_per_cny": 0})).unwrap();
         assert_eq!(s.plan_quota_points, 0.0);
         assert_eq!(s.points_per_cny, 100.0);
+        // UI 缩放只接受 90/100/115/130 的整数百分比，小数/非法值不改动
+        apply_patch(&mut s, &json!({"ui_scale": 130.999})).unwrap();
+        assert_eq!(s.ui_scale, 115.0);
+        apply_patch(&mut s, &json!({"ui_scale": 130})).unwrap();
+        assert_eq!(s.ui_scale, 130.0);
     }
 
     #[test]

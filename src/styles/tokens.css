@@ -124,18 +124,21 @@
   --font-mono: "IBM Plex Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
 }
 
+/* 全局 UI 缩放（设置项 ui_scale：90 / 100 / 115 / 130，默认 115% 保障大字号可读性）：
+   基准字号用 px 阶梯，再乘以 --ui-scale；所有 rem 字号随根字号等比缩放。 */
 html {
-  font-size: 13px;
+  --ui-scale: 1.15;
+  font-size: calc(13px * var(--ui-scale));
 }
 html[data-density="compact"] {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
 }
-/* 宽屏看板（1280×800 起）随窗口尺寸放大：基准 18px，拉大窗口字也跟着变大 */
+/* 宽屏看板：平衡的 15px 字号阶梯 × 全局 UI 缩放 */
 html[data-view="dashboard"] {
-  font-size: clamp(18px, 1.28vw, 22px);
+  font-size: calc(15px * var(--ui-scale));
 }
 html[data-view="dashboard"][data-density="compact"] {
-  font-size: clamp(16px, 1.12vw, 20px);
+  font-size: calc(14px * var(--ui-scale));
 }
 
 * {

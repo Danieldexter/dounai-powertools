@@ -45,9 +45,9 @@ export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-      {/* 双栏 Bento 主卡 */}
+      {/* 双栏 Bento 主卡（480×740 面板：卡宽 224px，信息单行不换行） */}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-        {/* 左：今日估算 + 预算进度 + 缓存省费 */}
+        {/* 左：今日估算 + 套餐额度进度 + 缓存省费 */}
         <div className="glass-card" style={{ padding: '10px 11px', display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
           <div className="row-between">
             <span className="tiny t-muted" style={{ fontWeight: 600, letterSpacing: '.02em' }}>
@@ -57,12 +57,12 @@ export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
               {cost.priced ? '估算' : '未定价'}
             </span>
           </div>
-          <div className="row gap-5" style={{ alignItems: 'baseline', flexWrap: 'wrap' }}>
-            <span className="mono" style={{ fontSize: '1.5rem', fontWeight: 700, letterSpacing: '-0.02em', lineHeight: 1.05 }}>
+          <div className="row gap-5" style={{ alignItems: 'baseline', flexWrap: 'nowrap', minWidth: 0 }}>
+            <span className="mono" style={{ fontSize: '1.5rem', fontWeight: 700, letterSpacing: '-0.02em', lineHeight: 1.05, flex: 'none' }}>
               {fmtPoints(todayPts)}
             </span>
-            <span className="tiny t-muted" style={{ fontWeight: 600 }}>点</span>
-            <span className="tiny t-muted">
+            <span className="tiny t-muted" style={{ fontWeight: 600, flex: 'none' }}>点</span>
+            <span className="tiny t-muted truncate" style={{ minWidth: 0 }}>
               ≈ {money(cost.today_cny, pricing)} · {cost.today_turns} 轮
             </span>
           </div>
@@ -70,30 +70,32 @@ export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
             {compactTok(cost.today_in)} in · {compactTok(cost.today_out)} out
           </div>
 
-          {/* 套餐额度 / 预算进度 */}
+          {/* 套餐额度 / 预算进度：上行左标签右百分比加粗 · 中进度条 · 下行余量单行 */}
           <div style={{ marginTop: 1 }}>
             {planQuota > 0 && planPct !== null ? (
               <>
-                <div className={progressCls} style={{ height: 6 }}>
-                  <span style={{ width: `${Math.max(2, Math.min(100, planPct))}%` }} />
+                <div className="row-between gap-4 tiny" style={{ whiteSpace: 'nowrap', marginBottom: 4 }} title={`本月已消耗 ${fmtPoints(monthPts)} / ${fmtPoints(planQuota, 0)} 点 · 每月 1 日重置`}>
+                  <span className="t-muted truncate" style={{ minWidth: 0 }}>套餐额度</span>
+                  <b className="mono" style={{ flex: 'none', color: `rgb(var(--${budgetColorVar}-rgb))` }}>{pct(planPct, 1)}</b>
                 </div>
-                <div className="row-between gap-4 tiny" style={{ marginTop: 3 }} title={`本月已消耗 ${fmtPoints(monthPts)} / ${fmtPoints(planQuota, 0)} 点 · 每月 1 日重置`}>
-                  <span className="t-muted truncate">
-                    套餐额度 <b style={{ color: `rgb(var(--${budgetColorVar}-rgb))` }}>{pct(planPct, 1)}</b>
-                  </span>
-                  <span className="t-muted mono" style={{ flex: 'none' }}>余 <b style={{ color: 'rgb(var(--secondary-rgb))' }}>{fmtPoints(planRemain)}</b> 点</span>
+                <div className={progressCls} style={{ height: 7 }}>
+                  <i style={{ width: `${Math.max(2, Math.min(100, planPct))}%` }} />
+                </div>
+                <div className="tiny t-muted mono" style={{ marginTop: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  余 <b style={{ color: 'rgb(var(--secondary-rgb))' }}>{fmtPoints(planRemain)}</b> 点
                 </div>
               </>
             ) : dailyBudget > 0 && budgetPct !== null ? (
               <>
-                <div className={progressCls} style={{ height: 6 }}>
-                  <span style={{ width: `${Math.max(2, Math.min(100, budgetPct))}%` }} />
+                <div className="row-between gap-4 tiny" style={{ whiteSpace: 'nowrap', marginBottom: 4 }}>
+                  <span className="t-muted truncate" style={{ minWidth: 0 }}>日预算</span>
+                  <b className="mono" style={{ flex: 'none', color: `rgb(var(--${budgetColorVar}-rgb))` }}>{pct(budgetPct, budgetPct < 10 ? 1 : 0)}</b>
                 </div>
-                <div className="row-between tiny" style={{ marginTop: 3 }}>
-                  <span className="t-muted">
-                    日预算 {money(dailyBudget, pricing)} · <b style={{ color: `rgb(var(--${budgetColorVar}-rgb))` }}>{pct(budgetPct, budgetPct < 10 ? 1 : 0)}</b>
-                  </span>
-                  <span className="t-muted mono">{cost.remaining_cny >= 0 ? `余 ${money(cost.remaining_cny, pricing)}` : `超 ${money(-cost.remaining_cny, pricing)}`}</span>
+                <div className={progressCls} style={{ height: 7 }}>
+                  <i style={{ width: `${Math.max(2, Math.min(100, budgetPct))}%` }} />
+                </div>
+                <div className="tiny t-muted" style={{ marginTop: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  余 <b style={{ color: 'rgb(var(--secondary-rgb))' }}>{money(cost.remaining_cny >= 0 ? cost.remaining_cny : 0, pricing)}</b>
                 </div>
               </>
             ) : (
@@ -101,24 +103,24 @@ export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
             )}
           </div>
 
-          {/* 缓存省费 */}
-          <div className="glass-inset row-between" style={{ padding: '4px 7px' }}>
-            <span className="tiny row gap-3" style={{ color: 'rgb(var(--jade-rgb))', fontWeight: 600, whiteSpace: 'nowrap' }}>
-              <ArrowDownRight size={11} /> 缓存省费
+          {/* 缓存省费（窄卡简写为「省费」） */}
+          <div className="glass-inset row-between gap-4" style={{ padding: '4px 7px' }}>
+            <span className="tiny row gap-3" style={{ color: 'rgb(var(--jade-rgb))', fontWeight: 600, whiteSpace: 'nowrap', flex: 'none' }} title="缓存省费（估算）">
+              <ArrowDownRight size={11} /> 省费
             </span>
-            <span className="mono tiny" style={{ fontWeight: 700, color: 'rgb(var(--jade-rgb))', whiteSpace: 'nowrap' }} title={`≈ ${money(cost.today_saved_cny, pricing)}`}>
+            <span className="mono tiny truncate" style={{ fontWeight: 700, color: 'rgb(var(--jade-rgb))', whiteSpace: 'nowrap', minWidth: 0 }} title={`缓存省费 ≈ ${money(cost.today_saved_cny, pricing)}`}>
               {fmtPoints(pointsOf(cost.today_saved_cny, rate))} 点
               {cacheSavingPct !== null && <span className="t-muted" style={{ fontWeight: 400 }}> · {pct(cacheSavingPct * 100, 0)}</span>}
             </span>
           </div>
 
-          <div className="row-between tiny t-muted" style={{ marginTop: 'auto', paddingTop: 2 }}>
+          <div className="row-between tiny t-muted" style={{ marginTop: 'auto', paddingTop: 2, whiteSpace: 'nowrap' }}>
             <span>本周 {fmtPoints(weekPts)} 点</span>
             <span>本月 {fmtPoints(monthPts)} 点</span>
           </div>
         </div>
 
-        {/* 右：当前会话 + 轮次 + 燃烧速率 */}
+        {/* 右：当前会话 + 燃烧速率 + TPS（火花线独占下方整行） */}
         <div className="glass-card" style={{ padding: '10px 11px', display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
           <div className="row-between">
             <span className="tiny t-muted" style={{ fontWeight: 600, letterSpacing: '.02em' }}>
@@ -131,26 +133,26 @@ export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
           <div className="truncate" style={{ fontWeight: 700, fontSize: '0.9rem', lineHeight: 1.25 }} title={session?.title ?? '暂无会话'}>
             {session?.title || (snapshot.active.is_new ? '新对话（尚未开始）' : '暂无活跃会话')}
           </div>
-          <div className="row gap-6 tiny t-muted" style={{ flexWrap: 'wrap' }}>
-            <span className="row gap-2">
+          <div className="row gap-6 tiny t-muted" style={{ flexWrap: 'nowrap', whiteSpace: 'nowrap', overflow: 'hidden' }}>
+            <span className="row gap-2" style={{ flex: 'none' }}>
               <Timer size={11} /> {session?.turns ?? 0} 轮 · {session?.tool_calls ?? 0} 工具
             </span>
-            <span className="mono" style={{ fontWeight: 600, color: 'rgb(var(--secondary-rgb))' }} title={`≈ ${money(cost.session_cny, pricing)}`}>
+            <span className="mono truncate" style={{ fontWeight: 600, color: 'rgb(var(--secondary-rgb))', minWidth: 0 }} title={`≈ ${money(cost.session_cny, pricing)}`}>
               {fmtPoints(pointsOf(cost.session_cny, rate))} 点
             </span>
           </div>
 
-          {/* 燃烧速率 + 速度 */}
-          <div className="glass-inset" style={{ padding: '5px 7px', display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <div className="row-between gap-5">
-              <span className="tiny row gap-3" style={{ color: burn.cny_per_hour > 0 ? 'rgb(var(--coral-rgb))' : 'rgb(var(--muted-rgb))', fontWeight: 600 }}>
+          {/* 燃烧速率 + TPS 行 + 整行火花线 */}
+          <div className="glass-inset" style={{ padding: '6px 7px', display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0 }}>
+            <div className="row-between gap-5" style={{ whiteSpace: 'nowrap' }}>
+              <span className="tiny row gap-3" style={{ color: burn.cny_per_hour > 0 ? 'rgb(var(--coral-rgb))' : 'rgb(var(--muted-rgb))', fontWeight: 600, flex: 'none' }}>
                 <Flame size={11} /> 燃烧速率
               </span>
-              <span className="mono tiny" style={{ fontWeight: 700 }} title={`≈ ${money(burn.cny_per_hour, pricing)}/h`}>
+              <span className="mono tiny" style={{ fontWeight: 700, flex: 'none' }} title={`≈ ${money(burn.cny_per_hour, pricing)}/h`}>
                 {fmtPoints(pointsOf(burn.cny_per_hour, rate))}<span className="t-muted" style={{ fontWeight: 400 }}> 点/h</span>
               </span>
             </div>
-            <div className="row-between gap-5">
+            <div className="row-between gap-5" style={{ whiteSpace: 'nowrap' }}>
               <span
                 className="tiny row gap-3"
                 style={{ color: 'rgb(var(--jade-rgb))', fontWeight: 600, whiteSpace: 'nowrap', flex: 'none' }}
@@ -158,15 +160,13 @@ export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
               >
                 <Gauge size={11} /> TPS
               </span>
-              <span className="row gap-4" style={{ whiteSpace: 'nowrap', flex: 'none' }} title={tpsLive ? '近 120 秒输出速度' : '最近一次生成速度'}>
-                <Sparkline points={speed.sparkline} max={speed.spark_max} width={46} height={14} />
-                <span className="mono tiny" style={{ fontWeight: 700 }}>
-                  {tps > 0 ? `${tps.toFixed(1)} TPS` : '—'}
-                </span>
+              <span className="mono tiny" style={{ fontWeight: 700, flex: 'none' }} title={tpsLive ? '近 120 秒输出速度' : '最近一次生成速度'}>
+                {tps > 0 ? `${tps.toFixed(1)} TPS` : '—'}
               </span>
             </div>
+            <Sparkline points={speed.sparkline} max={speed.spark_max} height={26} />
           </div>
-          <div className="tiny t-muted" style={{ marginTop: 'auto' }}>
+          <div className="tiny t-muted truncate" style={{ marginTop: 'auto' }} title={`窗口 ${compactTok(snapshot.context_window?.total_window_size ?? 300000)} · ${snapshot.model ?? '未识别模型'}`}>
             窗口 {compactTok(snapshot.context_window?.total_window_size ?? 300000)} · {snapshot.model ?? '未识别模型'}
           </div>
         </div>
