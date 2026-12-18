@@ -318,6 +318,60 @@ pub struct ProjectHealthRow {
     pub last_active_ts: f64,
 }
 
+/// 项目账单里的单个会话行（按会话主项目归并后保留完整会话费用）
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct ProjectLedgerSession {
+    pub session: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub agent: String,
+    #[serde(default)]
+    pub cost_cny: f64,
+    #[serde(default)]
+    pub turns: i64,
+    #[serde(default)]
+    pub tool_calls: i64,
+    #[serde(default)]
+    pub project_calls: i64,
+    #[serde(default)]
+    pub errors: i64,
+    #[serde(default)]
+    pub last_active: String,
+    #[serde(default)]
+    pub last_active_ts: f64,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+/// 全部会话的项目 / 文件夹账单：项目消耗 = 该项目下所有会话消耗之和
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct ProjectLedgerRow {
+    pub project: String,
+    #[serde(default)]
+    pub cost_cny: f64,
+    #[serde(default)]
+    pub session_count: i64,
+    #[serde(default)]
+    pub turns: i64,
+    #[serde(default)]
+    pub tool_calls: i64,
+    #[serde(default)]
+    pub project_calls: i64,
+    #[serde(default)]
+    pub errors: i64,
+    #[serde(default)]
+    pub top_tool: String,
+    #[serde(default)]
+    pub top_tool_calls: i64,
+    #[serde(default)]
+    pub last_active: String,
+    #[serde(default)]
+    pub last_active_ts: f64,
+    #[serde(default)]
+    pub sessions: Vec<ProjectLedgerSession>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct SysFile {
     pub name: String,
@@ -1025,6 +1079,9 @@ pub struct SnapshotPayload {
     /// 近 30 天项目 / 工作区维度聚合
     #[serde(default)]
     pub projects: Vec<ProjectHealthRow>,
+    /// 全部会话的文件夹项目账单（项目消耗 = 该项目下所有会话消耗之和）
+    #[serde(default)]
+    pub project_ledger: Vec<ProjectLedgerRow>,
     #[serde(default)]
     pub sessions_dir: String,
     #[serde(default)]

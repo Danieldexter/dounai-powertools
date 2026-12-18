@@ -140,6 +140,35 @@ export interface ProjectHealthRow {
   last_active_ts: number;
 }
 
+export interface ProjectLedgerSession {
+  session: string;
+  title: string | null;
+  agent: string;
+  cost_cny: number;
+  turns: number;
+  tool_calls: number;
+  project_calls: number;
+  errors: number;
+  last_active: string;
+  last_active_ts: number;
+  model: string | null;
+}
+
+export interface ProjectLedgerRow {
+  project: string;
+  cost_cny: number;
+  session_count: number;
+  turns: number;
+  tool_calls: number;
+  project_calls: number;
+  errors: number;
+  top_tool: string;
+  top_tool_calls: number;
+  last_active: string;
+  last_active_ts: number;
+  sessions: ProjectLedgerSession[];
+}
+
 export interface SysFile {
   name: string;
   bytes: number;
@@ -525,6 +554,7 @@ export interface SnapshotPayload {
   tool_health?: ToolHealthRow[];
   zombie_skills?: ZombieSkillRow[];
   projects?: ProjectHealthRow[];
+  project_ledger?: ProjectLedgerRow[];
   sessions_dir: string;
   version: string;
 }

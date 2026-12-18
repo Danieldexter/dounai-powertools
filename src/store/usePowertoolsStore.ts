@@ -11,7 +11,7 @@ import type {
   Toast,
 } from '../types';
 
-export type DashView = 'overview' | 'sessions' | 'search' | 'anomalies' | 'trends' | 'settings';
+export type DashView = 'overview' | 'sessions' | 'projects' | 'search' | 'anomalies' | 'trends' | 'settings';
 export type TurnFilter = 'all' | 'anomaly' | 'loop' | 'compress';
 
 let toastSeq = 1;

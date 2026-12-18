@@ -32,6 +32,7 @@ import {
   ArrowDownRight,
   LoaderCircle,
   FolderOpen,
+  FolderTree,
   Zap,
   Minus,
   X,
@@ -59,12 +60,13 @@ import { buildTrendBars, RANGE_LABELS, shortModel, type BarMetric, type BarRange
 import { ModelCompareCard } from '../components/ModelCompareCard';
 import { SettingsSearch } from '../components/SettingsSearch';
 import { modelShort, sourceChip } from '../components/SpineHeader';
-import { BattleReportModal, CompareSessionsModal, ProjectsCard, ToolHealthCard, ZombieSkillCard } from '../components/P3Insights';
+import { BattleReportModal, CompareSessionsModal, ProjectsCard, ProjectsView, ToolHealthCard, ZombieSkillCard } from '../components/P3Insights';
 import { CommandPalette } from '../components/CommandPalette';
 
 const NAV: { key: DashView; label: string; icon: typeof LayoutGrid }[] = [
   { key: 'overview', label: '总览', icon: LayoutGrid },
   { key: 'sessions', label: '会话与子智能体', icon: Bot },
+  { key: 'projects', label: '项目统计', icon: FolderTree },
   { key: 'search', label: '全文搜索与归档', icon: Search },
   { key: 'anomalies', label: '异常与上下文体检', icon: ShieldCheck },
   { key: 'trends', label: '趋势与比价', icon: ChartColumn },
@@ -2276,6 +2278,7 @@ export function DashboardWindow() {
               </>
             )}
             {dashView === 'sessions' && <SessionsView snapshot={snapshot} selectedId={selectedId} onCompare={() => setCompareOpen(true)} />}
+            {dashView === 'projects' && <ProjectsView snapshot={snapshot} />}
             {dashView === 'search' && <SearchView snapshot={snapshot} />}
             {dashView === 'anomalies' && <AnomaliesView snapshot={snapshot} selectedId={selectedId} />}
             {dashView === 'trends' && <TrendsView snapshot={snapshot} />}

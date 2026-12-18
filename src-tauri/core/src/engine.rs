@@ -555,6 +555,125 @@ impl CoreEngine {
         rows
     }
 
+    /// 全部会话的项目统计账本：每个会话按工具调用次数最多的项目文件夹归户，
+    /// 项目消耗 = 归入该项目的全部会话消耗之和（不再按调用占比拆分，方便看项目总账）。
+    fn compute_project_ledger(&self, sessions: &[SessionSummary]) -> Vec<ProjectLedgerRow> {
+        #[derive(Default)]
+        struct ProjAcc {
+            calls: i64,
+            errors: i64,
+            tools: BTreeMap<String, i64>,
+        }
+        #[derive(Default)]
+        struct Acc {
+            cost_cny: f64,
+            turns: i64,
+            tool_calls: i64,
+            project_calls: i64,
+            errors: i64,
+            tools: BTreeMap<String, i64>,
+            last_active: String,
+            last_active_ts: f64,
+            sessions: Vec<ProjectLedgerSession>,
+        }
+        let mut by_session: BTreeMap<&str, Vec<&AgentInfo>> = BTreeMap::new();
+        for a in &self.agents {
+            by_session.entry(a.session.as_str()).or_default().push(a);
+        }
+        let mut map: BTreeMap<String, Acc> = BTreeMap::new();
+        for s in sessions {
+            let mut pm: BTreeMap<String, ProjAcc> = BTreeMap::new();
+            if let Some(list) = by_session.get(s.session.as_str()) {
+                for a in list {
+                    for p in &a.project_stats {
+                        let e = pm.entry(p.project.clone()).or_default();
+                        e.calls += p.calls;
+                        e.errors += p.errors;
+                        for (t, c) in &p.tools {
+                            *e.tools.entry(t.clone()).or_default() += c;
+                        }
+                    }
+                }
+            }
+            // 选该会话涉及最多的项目作为主项目；次数相同则按路径字典序稳定选择
+            let mut best: Option<(String, ProjAcc)> = None;
+            for (proj, acc) in pm {
+                let take = match &best {
+                    None => true,
+                    Some((bp, ba)) => acc.calls > ba.calls || (acc.calls == ba.calls && proj < *bp),
+                };
+                if take {
+                    best = Some((proj, acc));
+                }
+            }
+            let Some((project, pacc)) = best else { continue };
+            let e = map.entry(project.clone()).or_default();
+            e.cost_cny += s.cost_cny;
+            e.turns += s.turns;
+            e.tool_calls += s.tool_calls;
+            e.project_calls += pacc.calls;
+            e.errors += pacc.errors;
+            for (t, c) in &pacc.tools {
+                *e.tools.entry(t.clone()).or_default() += c;
+            }
+            if s.last_active_ts >= e.last_active_ts {
+                e.last_active_ts = s.last_active_ts;
+                e.last_active = s.last_active.clone();
+            }
+            e.sessions.push(ProjectLedgerSession {
+                session: s.session.clone(),
+                title: s.title.clone(),
+                agent: s.agent.clone(),
+                cost_cny: s.cost_cny,
+                turns: s.turns,
+                tool_calls: s.tool_calls,
+                project_calls: pacc.calls,
+                errors: pacc.errors,
+                last_active: s.last_active.clone(),
+                last_active_ts: s.last_active_ts,
+                model: s.model.clone(),
+            });
+        }
+        let mut rows: Vec<ProjectLedgerRow> = map
+            .into_iter()
+            .map(|(project, mut acc)| {
+                acc.sessions.sort_by(|a, b| {
+                    b.cost_cny
+                        .partial_cmp(&a.cost_cny)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then(b.last_active_ts.partial_cmp(&a.last_active_ts).unwrap_or(std::cmp::Ordering::Equal))
+                });
+                let (top_tool, top_tool_calls) = acc
+                    .tools
+                    .iter()
+                    .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+                    .map(|(t, c)| (t.clone(), *c))
+                    .unwrap_or_default();
+                ProjectLedgerRow {
+                    project,
+                    cost_cny: acc.cost_cny,
+                    session_count: acc.sessions.len() as i64,
+                    turns: acc.turns,
+                    tool_calls: acc.tool_calls,
+                    project_calls: acc.project_calls,
+                    errors: acc.errors,
+                    top_tool,
+                    top_tool_calls,
+                    last_active: acc.last_active,
+                    last_active_ts: acc.last_active_ts,
+                    sessions: acc.sessions,
+                }
+            })
+            .collect();
+        rows.sort_by(|a, b| {
+            b.cost_cny
+                .partial_cmp(&a.cost_cny)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(b.session_count.cmp(&a.session_count))
+        });
+        rows
+    }
+
     fn main_agent_of<'a>(agents: &'a [AgentInfo], sid: &str) -> Option<&'a AgentInfo> {
         agents.iter().filter(|a| a.session == sid).max_by_key(|a| a.assistant_turns)
     }
@@ -1043,6 +1162,7 @@ impl CoreEngine {
         let tool_health = self.compute_tool_health(since30);
         let zombie_skills = self.compute_zombie_skills(since30);
         let projects = self.compute_projects(since30, &agg_map, model.as_deref());
+        let project_ledger = self.compute_project_ledger(&sessions);
 
         // ---- Totals ----
         let totals = Totals {
@@ -1080,6 +1200,7 @@ impl CoreEngine {
             tool_health,
             zombie_skills,
             projects,
+            project_ledger,
             sessions_dir: self.paths.sessions_dir.to_string_lossy().to_string(),
             version: crate::VERSION.to_string(),
         }
@@ -1611,6 +1732,49 @@ pub mod tests {
         let snap3 = eng.refresh(RefreshOpts { force: false, now: Some(now + 3.0), chat_title: Some("某个还没落盘的会话".into()) });
         assert_eq!(snap3.active.source, "latest");
         assert!(snap3.active.session.is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn project_ledger_groups_sessions_by_dominant_folder() {
+        let (paths, root) = make_fixture("ledger");
+        let s1_traj = [
+            r#"{"role":"user","content":"开发 Alpha 项目"}"#,
+            r#"{"role":"assistant","content":"读取 Alpha 入口","tool_calls":[{"id":"t1","type":"function","function":{"name":"Read","arguments":{"path":"E:\\Work\\Alpha\\src\\main.rs"}}}]}"#,
+            r#"{"role":"tool","tool_call_id":"t1","content":"ok"}"#,
+            r#"{"role":"assistant","content":"读取 Alpha 库","tool_calls":[{"id":"t2","type":"function","function":{"name":"Read","arguments":{"path":"E:\\Work\\Alpha\\src\\lib.rs"}}}]}"#,
+            r#"{"role":"tool","tool_call_id":"t2","content":"ok"}"#,
+            r#"{"role":"assistant","content":"顺手看 Beta 工具","tool_calls":[{"id":"t3","type":"function","function":{"name":"Edit","arguments":{"path":"E:\\Work\\Beta\\tool.py"}}}]}"#,
+            r#"{"role":"tool","tool_call_id":"t3","content":"ok"}"#,
+            r#"{"role":"assistant","content":"Alpha 开发完成"}"#,
+        ];
+        std::fs::write(paths.sessions_dir.join("s1/agents/main/system/trajectory.jsonl"), s1_traj.join("\n") + "\n").unwrap();
+        let s2_traj = [
+            r#"{"role":"user","content":"继续 Alpha 项目"}"#,
+            r#"{"role":"assistant","content":"读取配置","tool_calls":[{"id":"t1","type":"function","function":{"name":"Read","arguments":{"path":"E:\\Work\\Alpha\\config.json"}}}]}"#,
+            r#"{"role":"tool","tool_call_id":"t1","content":"ok"}"#,
+            r#"{"role":"assistant","content":"配置确认"}"#,
+        ];
+        std::fs::write(paths.sessions_dir.join("s2/agents/a2/system/trajectory.jsonl"), s2_traj.join("\n") + "\n").unwrap();
+        let mut eng = CoreEngine::open(paths.clone()).unwrap();
+        let snap = eng.refresh(RefreshOpts { force: true, now: Some(now_ts()), chat_title: None });
+        let rows = &snap.project_ledger;
+        assert_eq!(rows.len(), 1, "只有一个主项目 Alpha：{:?}", rows.iter().map(|r| &r.project).collect::<Vec<_>>());
+        let alpha = &rows[0];
+        assert_eq!(alpha.project, "E:\\Work\\Alpha");
+        assert_eq!(alpha.session_count, 2);
+        assert_eq!(alpha.sessions.len(), 2);
+        assert!(alpha.sessions.iter().any(|s| s.session == "s1"));
+        assert!(alpha.sessions.iter().any(|s| s.session == "s2"));
+        let expected_cost: f64 = snap.sessions.iter().filter(|s| s.session == "s1" || s.session == "s2").map(|s| s.cost_cny).sum();
+        assert!((alpha.cost_cny - expected_cost).abs() < 1e-3, "ledger={} expected={}", alpha.cost_cny, expected_cost);
+        let expected_turns: i64 = snap.sessions.iter().filter(|s| s.session == "s1" || s.session == "s2").map(|s| s.turns).sum();
+        assert_eq!(alpha.turns, expected_turns);
+        assert_eq!(alpha.project_calls, 3, "归户项目内的调用数（s1 两次 Alpha + s2 一次 Alpha）；Beta 不重复计入");
+        assert_eq!(alpha.top_tool, "Read");
+        assert_eq!(alpha.top_tool_calls, 3);
+        // 不应出现把 s1 归到 Beta（s1 只是顺手改了一次 Beta）
+        assert!(!rows.iter().any(|r| r.project == "E:\\Work\\Beta"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

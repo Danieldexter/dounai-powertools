@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeftRight, Check, Copy, Download, Flame, FolderTree, ShieldAlert, Sparkles, Swords, X } from 'lucide-react';
+import { ArrowLeftRight, ArrowUpRight, Check, ChevronDown, ChevronRight, Copy, Download, Flame, FolderOpen, FolderTree, Layers, ShieldAlert, Sparkles, Swords, X } from 'lucide-react';
 import type { AgentInfo, SnapshotPayload } from '../types';
 import { getAgentDetail, isTauri } from '../lib/api';
 import { compactTok, fmtInt, fmtPoints, money, pointsOf, sessionLabel } from '../lib/format';
@@ -106,26 +106,36 @@ export function ZombieSkillCard({ snapshot }: { snapshot: SnapshotPayload }) {
   );
 }
 
-/** 近 30 天项目 / 工作区聚合 */
+function folderBase(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).slice(-1)[0] || path;
+}
+
+/** 总览页：全部会话的项目 / 工作区账单（项目消耗 = 项目下全部会话消耗之和） */
 export function ProjectsCard({ snapshot }: { snapshot: SnapshotPayload }) {
-  const rows = snapshot.projects ?? [];
+  const rows = snapshot.project_ledger ?? [];
   const rate = snapshot.settings.points_per_cny > 0 ? snapshot.settings.points_per_cny : 100;
   const maxCost = Math.max(...rows.map((r) => r.cost_cny), 0);
+  const setDashView = usePowertoolsStore((s) => s.setDashView);
   return (
     <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 9 }}>
       <div className="row-between" style={{ marginBottom: 0 }}>
         <div className="row gap-6">
           <FolderTree size={14} className="t-accent" />
-          <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>项目 / 工作区聚合</span>
+          <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>项目 / 工作区账单</span>
         </div>
-        <span className="tiny t-muted">近 30 天 · {rows.length} 个项目</span>
+        <div className="row gap-6">
+          <span className="tiny t-muted">全部会话 · {rows.length} 个项目</span>
+          <button type="button" className="btn" style={{ height: 24, fontSize: '0.82rem', padding: '0 8px' }} onClick={() => setDashView('projects')} title="查看每个项目下的全部会话与费用明细">
+            查看全部 <ArrowUpRight size={12} />
+          </button>
+        </div>
       </div>
       {rows.length === 0 ? (
-        <EmptyHint text="近 30 天工具调用参数里未发现工作区绝对路径（读写文件、执行命令带项目路径后会自动聚合）。" />
+        <EmptyHint text="工具调用参数里尚未发现工作区绝对路径（读写文件、执行命令带项目路径后会自动归户）。" />
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
           {rows.slice(0, 6).map((r, i) => {
-            const base = r.project.split('\\').filter(Boolean).slice(-1)[0] || r.project;
+            const base = folderBase(r.project);
             const share = maxCost > 0 ? Math.max(3, (r.cost_cny / maxCost) * 100) : 0;
             return (
               <div key={r.project} className="glass-inset" style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -133,11 +143,11 @@ export function ProjectsCard({ snapshot }: { snapshot: SnapshotPayload }) {
                   <span className="row gap-6" style={{ minWidth: 0 }}>
                     <span className="mono tiny t-muted" style={{ width: 14, flex: 'none' }}>{i + 1}</span>
                     <span style={{ fontWeight: 700, fontSize: '0.92rem' }} className="truncate" title={r.project}>{base}</span>
-                    <span className="chip" style={{ height: 18, fontSize: '0.78rem', flex: 'none' }} title={`最常调用：${r.top_tool}`}>
+                    <span className="chip" style={{ height: 18, fontSize: '0.78rem', flex: 'none' }} title={`最常调用：${r.top_tool || '—'}`}>
                       {r.top_tool || '—'} ×{r.top_tool_calls}
                     </span>
                   </span>
-                  <span className="mono tiny" style={{ fontWeight: 700, flex: 'none' }}>
+                  <span className="mono tiny" style={{ fontWeight: 700, flex: 'none' }} title={money(r.cost_cny, snapshot.pricing)}>
                     {fmtPoints(pointsOf(r.cost_cny, rate))} <span className="t-muted" style={{ fontWeight: 500 }}>点</span>
                   </span>
                 </div>
@@ -149,7 +159,7 @@ export function ProjectsCard({ snapshot }: { snapshot: SnapshotPayload }) {
                 <div className="row-between tiny t-muted">
                   <span className="truncate" title={r.project}>{r.project}</span>
                   <span style={{ flex: 'none' }}>
-                    {r.calls} 次调用 · {r.agents} Agent{r.errors > 0 ? ` · 报错率 ${r.error_rate.toFixed(1)}%` : ' · 无报错'}
+                    {r.session_count} 个会话 · {fmtInt(r.tool_calls)} 次调用{r.errors > 0 ? ` · 报错 ${r.errors}` : ' · 无报错'}
                   </span>
                 </div>
               </div>
@@ -157,7 +167,254 @@ export function ProjectsCard({ snapshot }: { snapshot: SnapshotPayload }) {
           })}
         </div>
       )}
-      <div className="tiny t-muted">从工具参数中的文件/工作区路径提取顶层项目目录；点数按 Agent 调用占比分摊估算。</div>
+      <div className="tiny t-muted">按工具参数里的工作区路径把每个会话归入主项目；项目消耗 = 该项目下全部会话消耗之和。</div>
+    </div>
+  );
+}
+
+/** 独立「项目统计」视图：按项目文件夹汇总全部会话费用，并可展开查看每个会话 */
+export function ProjectsView({ snapshot }: { snapshot: SnapshotPayload }) {
+  const rate = snapshot.settings.points_per_cny > 0 ? snapshot.settings.points_per_cny : 100;
+  const setDashSession = usePowertoolsStore((s) => s.setDashSession);
+  const setDashView = usePowertoolsStore((s) => s.setDashView);
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const rows = useMemo(
+    () => [...(snapshot.project_ledger ?? [])].sort((a, b) => b.cost_cny - a.cost_cny || b.session_count - a.session_count),
+    [snapshot.project_ledger],
+  );
+  const classifiedIds = useMemo(() => new Set(rows.flatMap((r) => r.sessions.map((s) => s.session))), [rows]);
+  const unclassified = useMemo(
+    () => snapshot.sessions.filter((s) => !classifiedIds.has(s.session)).sort((a, b) => b.cost_cny - a.cost_cny || b.last_active_ts - a.last_active_ts),
+    [snapshot.sessions, classifiedIds],
+  );
+  const classifiedCost = useMemo(() => rows.reduce((a, r) => a + r.cost_cny, 0), [rows]);
+  const unclassifiedCost = useMemo(() => unclassified.reduce((a, s) => a + s.cost_cny, 0), [unclassified]);
+  const maxCost = Math.max(...rows.map((r) => r.cost_cny), 0);
+
+  const toggle = (project: string) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(project)) next.delete(project);
+      else next.add(project);
+      return next;
+    });
+  };
+  const openSession = (sid: string) => {
+    setDashSession(sid);
+    setDashView('overview');
+  };
+
+  return (
+    <div style={{ maxWidth: 1280, display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div className="row-between gap-8" style={{ alignItems: 'flex-end' }}>
+        <div style={{ minWidth: 0 }}>
+          <div className="row gap-8">
+            <h2 style={{ margin: 0, fontSize: '1.22rem', fontWeight: 700, letterSpacing: '-0.01em' }}>项目统计</h2>
+            <span className="chip chip-accent" style={{ height: 20, fontSize: '0.82rem' }}>全部会话</span>
+          </div>
+          <div className="tiny t-muted" style={{ marginTop: 4 }}>
+            按工作区文件夹归并：每个会话归入工具调用最多的主项目，项目消耗 = 该项目下所有会话消耗之和，跨项目会话不重复计费。
+          </div>
+        </div>
+        <span className="tiny t-muted" style={{ flex: 'none' }}>最近刷新 {snapshot.generated_at}</span>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 10 }}>
+        <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0 }}>
+          <div className="row gap-6 tiny t-muted"><FolderOpen size={13} className="t-accent" /> 项目数</div>
+          <div style={{ marginTop: 6, display: 'flex', alignItems: 'baseline', gap: 6 }}>
+            <span className="mono" style={{ fontSize: '1.55rem', fontWeight: 800, letterSpacing: '-0.02em' }}>{rows.length}</span>
+            <span className="tiny t-muted">个文件夹</span>
+          </div>
+        </div>
+        <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0 }}>
+          <div className="row gap-6 tiny t-muted"><Layers size={13} className="t-accent" /> 已归类会话</div>
+          <div style={{ marginTop: 6, display: 'flex', alignItems: 'baseline', gap: 6 }}>
+            <span className="mono" style={{ fontSize: '1.55rem', fontWeight: 800, letterSpacing: '-0.02em' }}>{classifiedIds.size}</span>
+            <span className="tiny t-muted">/ {snapshot.sessions.length} 个会话</span>
+          </div>
+        </div>
+        <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0 }}>
+          <div className="row gap-6 tiny t-muted"><Flame size={13} className="t-coral" /> 已归类会话总消耗</div>
+          <div style={{ marginTop: 6, display: 'flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' }}>
+            <span className="mono" style={{ fontSize: '1.55rem', fontWeight: 800, letterSpacing: '-0.02em', color: 'rgb(var(--accent-rgb))' }}>{fmtPoints(pointsOf(classifiedCost, rate))}</span>
+            <span className="tiny t-muted">点 · ≈ {money(classifiedCost, snapshot.pricing)}</span>
+          </div>
+        </div>
+        <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0 }}>
+          <div className="row gap-6 tiny t-muted"><FolderTree size={13} /> 未归类会话</div>
+          <div style={{ marginTop: 6, display: 'flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' }}>
+            <span className="mono" style={{ fontSize: '1.55rem', fontWeight: 800, letterSpacing: '-0.02em' }}>{unclassified.length}</span>
+            <span className="tiny t-muted">个 · {fmtPoints(pointsOf(unclassifiedCost, rate))} 点</span>
+          </div>
+        </div>
+      </div>
+
+      {rows.length === 0 && unclassified.length === 0 && (
+        <EmptyHint text="还没有会话数据；开始对话并调用工具后，这里会按项目文件夹汇总全部会话的费用。" />
+      )}
+
+      {rows.map((r, idx) => {
+        const base = folderBase(r.project);
+        const isCollapsed = collapsed.has(r.project);
+        const sharePct = classifiedCost > 0 ? (r.cost_cny / classifiedCost) * 100 : 0;
+        const barW = maxCost > 0 ? Math.max(3, (r.cost_cny / maxCost) * 100) : 0;
+        const errorRate = r.tool_calls > 0 ? (r.errors / r.tool_calls) * 100 : 0;
+        return (
+          <div key={r.project} className="glass-card" style={{ padding: '14px 16px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 11 }}>
+            <div className="row-between gap-10" style={{ alignItems: 'flex-start' }}>
+              <div className="row gap-8" style={{ minWidth: 0, alignItems: 'flex-start' }}>
+                <span className="mono tiny t-muted" style={{ width: 18, flex: 'none', marginTop: 4 }}>{idx + 1}</span>
+                <div style={{ minWidth: 0 }}>
+                  <div className="row gap-6" style={{ flexWrap: 'wrap' }}>
+                    <FolderOpen size={17} className="t-accent" style={{ flex: 'none', marginTop: 1 }} />
+                    <span style={{ fontWeight: 800, fontSize: '1.08rem' }} className="truncate" title={r.project}>{base}</span>
+                    <span className="chip" style={{ height: 19, fontSize: '0.8rem' }} title={r.project}>{r.session_count} 个会话</span>
+                    <span className="chip" style={{ height: 19, fontSize: '0.8rem' }}>占比 {sharePct.toFixed(1)}%</span>
+                  </div>
+                  <div className="mono tiny t-muted truncate" style={{ marginTop: 3 }} title={r.project}>{r.project}</div>
+                </div>
+              </div>
+              <div style={{ textAlign: 'right', flex: 'none' }}>
+                <div className="mono" style={{ fontSize: '1.42rem', fontWeight: 800, letterSpacing: '-0.02em', color: 'rgb(var(--accent-rgb))', lineHeight: 1.15 }}>
+                  {fmtPoints(pointsOf(r.cost_cny, rate))} <span className="tiny t-muted" style={{ fontWeight: 500 }}>点</span>
+                </div>
+                <div className="tiny t-muted mono" style={{ marginTop: 2 }}>≈ {money(r.cost_cny, snapshot.pricing)}</div>
+              </div>
+            </div>
+
+            {barW > 0 && (
+              <div style={{ height: 6, borderRadius: 3, background: 'rgb(var(--ink-rgb) / 0.07)', overflow: 'hidden' }}>
+                <div style={{ width: `${barW}%`, height: '100%', borderRadius: 3, background: 'rgb(var(--accent-rgb) / 0.78)' }} />
+              </div>
+            )}
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 8 }}>
+              <div className="glass-inset" style={{ padding: '7px 10px', minWidth: 0 }}>
+                <div className="tiny t-muted">会话 / 轮次</div>
+                <div style={{ fontWeight: 700, fontSize: '0.94rem', marginTop: 2 }}>{r.session_count} 个 · {fmtInt(r.turns)} 轮</div>
+              </div>
+              <div className="glass-inset" style={{ padding: '7px 10px', minWidth: 0 }}>
+                <div className="tiny t-muted">工具调用 / 报错</div>
+                <div style={{ fontWeight: 700, fontSize: '0.94rem', marginTop: 2 }}>
+                  {fmtInt(r.tool_calls)} 次{r.errors > 0 ? ` · ${errorRate.toFixed(1)}%` : ' · 无报错'}
+                </div>
+              </div>
+              <div className="glass-inset" style={{ padding: '7px 10px', minWidth: 0 }}>
+                <div className="tiny t-muted">最常工具</div>
+                <div style={{ fontWeight: 700, fontSize: '0.94rem', marginTop: 2 }} className="truncate" title={`${r.top_tool} × ${r.top_tool_calls}`}>
+                  {r.top_tool || '—'} <span className="t-muted" style={{ fontWeight: 500 }}>×{r.top_tool_calls}</span>
+                </div>
+              </div>
+              <div className="glass-inset" style={{ padding: '7px 10px', minWidth: 0 }}>
+                <div className="tiny t-muted">最近活跃</div>
+                <div style={{ fontWeight: 700, fontSize: '0.94rem', marginTop: 2 }} className="truncate" title={r.last_active}>
+                  {r.last_active || '—'}
+                </div>
+              </div>
+            </div>
+
+            <div className="row-between gap-8">
+              <button
+                type="button"
+                className="btn"
+                style={{ height: 26, fontSize: '0.82rem', padding: '0 9px' }}
+                onClick={() => toggle(r.project)}
+                aria-expanded={!isCollapsed}
+              >
+                {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                {isCollapsed ? `展开会话（${r.session_count}）` : `收起会话（${r.session_count}）`}
+              </button>
+              <span className="tiny t-muted">项目内调用 {fmtInt(r.project_calls)} 次 · 费用按完整会话归集</span>
+            </div>
+
+            {!isCollapsed && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {r.sessions.map((s) => (
+                  <button
+                    key={`${s.session}-${s.agent}`}
+                    type="button"
+                    className="glass-inset"
+                    onClick={() => openSession(s.session)}
+                    title="打开该会话的总览"
+                    style={{ display: 'flex', flexDirection: 'column', gap: 4, width: '100%', textAlign: 'left', color: 'inherit', font: 'inherit', cursor: 'pointer', padding: '8px 10px' }}
+                  >
+                    <div className="row-between gap-8">
+                      <span className="row gap-6" style={{ minWidth: 0 }}>
+                        <span style={{ fontWeight: 700, fontSize: '0.92rem' }} className="truncate">{sessionLabel(s)}</span>
+                        <span className="mono tiny t-muted" style={{ flex: 'none' }}>{s.session}</span>
+                        {s.model && <span className="chip" style={{ height: 17, fontSize: '0.76rem', flex: 'none' }}>{s.model}</span>}
+                      </span>
+                      <span className="mono tiny" style={{ fontWeight: 700, flex: 'none' }}>
+                        {fmtPoints(pointsOf(s.cost_cny, rate))} <span className="t-muted" style={{ fontWeight: 500 }}>点</span>
+                        <span className="t-muted" style={{ fontWeight: 500 }}> · ≈ {money(s.cost_cny, snapshot.pricing)}</span>
+                      </span>
+                    </div>
+                    <div className="row-between gap-8 tiny t-muted">
+                      <span className="truncate">
+                        {fmtInt(s.turns)} 轮 · {fmtInt(s.tool_calls)} 次调用（本项目 {fmtInt(s.project_calls)} 次）{s.errors > 0 ? ` · 报错 ${s.errors}` : ''} · 最近 {s.last_active || '—'}
+                      </span>
+                      <span style={{ flex: 'none', color: 'rgb(var(--accent-rgb))', fontWeight: 600 }}>查看会话 →</span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      {unclassified.length > 0 && (
+        <div className="glass-card" style={{ padding: '14px 16px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 9 }}>
+          <div className="row-between gap-8">
+            <div className="row gap-6" style={{ minWidth: 0 }}>
+              <FolderTree size={15} className="t-muted" />
+              <span style={{ fontWeight: 700, fontSize: '1rem' }}>未归类会话</span>
+              <span className="chip" style={{ height: 19, fontSize: '0.8rem' }}>{unclassified.length} 个</span>
+            </div>
+            <span className="mono tiny" style={{ fontWeight: 700, flex: 'none' }}>
+              {fmtPoints(pointsOf(unclassifiedCost, rate))} <span className="t-muted" style={{ fontWeight: 500 }}>点</span>
+            </span>
+          </div>
+          <div className="tiny t-muted">
+            这些会话的工具参数里没有可识别的绝对项目路径（纯对话、网页查询或只用相对路径），费用单独列出，不摊进任何项目。
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {unclassified.map((s) => (
+              <button
+                key={s.session}
+                type="button"
+                className="glass-inset"
+                onClick={() => openSession(s.session)}
+                title="打开该会话的总览"
+                style={{ display: 'flex', flexDirection: 'column', gap: 4, width: '100%', textAlign: 'left', color: 'inherit', font: 'inherit', cursor: 'pointer', padding: '8px 10px' }}
+              >
+                <div className="row-between gap-8">
+                  <span className="row gap-6" style={{ minWidth: 0 }}>
+                    <span style={{ fontWeight: 700, fontSize: '0.92rem' }} className="truncate">{sessionLabel(s)}</span>
+                    <span className="mono tiny t-muted" style={{ flex: 'none' }}>{s.session}</span>
+                    {s.model && <span className="chip" style={{ height: 17, fontSize: '0.76rem', flex: 'none' }}>{s.model}</span>}
+                  </span>
+                  <span className="mono tiny" style={{ fontWeight: 700, flex: 'none' }}>
+                    {fmtPoints(pointsOf(s.cost_cny, rate))} <span className="t-muted" style={{ fontWeight: 500 }}>点</span>
+                    <span className="t-muted" style={{ fontWeight: 500 }}> · ≈ {money(s.cost_cny, snapshot.pricing)}</span>
+                  </span>
+                </div>
+                <div className="row-between gap-8 tiny t-muted">
+                  <span className="truncate">{fmtInt(s.turns)} 轮 · {fmtInt(s.tool_calls)} 次调用 · 最近 {s.last_active || '—'}</span>
+                  <span style={{ flex: 'none', color: 'rgb(var(--accent-rgb))', fontWeight: 600 }}>查看会话 →</span>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {rows.length > 0 && (
+        <div className="tiny t-muted" style={{ lineHeight: 1.7 }}>
+          统计口径：项目路径从工具参数中的工作区绝对路径提取并归并到顶层项目文件夹；一个会话只归入调用次数最多的主项目（次数相同按路径字典序取第一个），会话费用取该会话完整消耗，因此各项目之和 + 未归类 = 全部会话总消耗。
+        </div>
+      )}
     </div>
   );
 }

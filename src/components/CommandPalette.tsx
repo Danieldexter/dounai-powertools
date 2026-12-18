@@ -4,6 +4,7 @@ import {
   ChartColumn,
   CornerDownLeft,
   ExternalLink,
+  FolderTree,
   LayoutGrid,
   MessageSquare,
   RefreshCw,
@@ -23,6 +24,7 @@ import { fmtDateTime, sessionLabel } from '../lib/format';
 const NAV_ITEMS: { key: DashView; label: string; icon: typeof LayoutGrid }[] = [
   { key: 'overview', label: '总览', icon: LayoutGrid },
   { key: 'sessions', label: '会话与子智能体', icon: Bot },
+  { key: 'projects', label: '项目统计', icon: FolderTree },
   { key: 'search', label: '全文搜索与归档', icon: Search },
   { key: 'anomalies', label: '异常与上下文体检', icon: ShieldCheck },
   { key: 'trends', label: '趋势与比价', icon: ChartColumn },
