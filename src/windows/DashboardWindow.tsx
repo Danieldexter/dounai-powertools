@@ -60,7 +60,7 @@ import { buildTrendBars, RANGE_LABELS, shortModel, type BarMetric, type BarRange
 import { ModelCompareCard } from '../components/ModelCompareCard';
 import { SettingsSearch } from '../components/SettingsSearch';
 import { modelShort, sourceChip } from '../components/SpineHeader';
-import { BattleReportModal, CompareSessionsModal, ProjectsCard, ProjectsView, ToolHealthCard, ZombieSkillCard } from '../components/P3Insights';
+import { BattleReportModal, CompareSessionsModal, InsightsCard, ProjectsCard, ProjectsView, ToolHealthCard, ZombieSkillCard } from '../components/P3Insights';
 import { CommandPalette } from '../components/CommandPalette';
 
 const NAV: { key: DashView; label: string; icon: typeof LayoutGrid }[] = [
@@ -413,12 +413,13 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
       {/* 会话统计：基础统计 + 子智能体汇总（速度块已合并至顶部 KPI） */}
       <SessionStatsCard snapshot={snapshot} agent={agent} />
 
-      {/* P3：近 30 天工具健康 / 僵尸 Skill / 项目维度聚合 */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+      {/* P3：近 30 天工具健康 / 僵尸 Skill / 项目维度聚合 / 一眼洞察 */}
+      <div className="p3-grid">
         <ToolHealthCard snapshot={snapshot} />
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
+        <div className="p3-rail">
           <ZombieSkillCard snapshot={snapshot} />
           <ProjectsCard snapshot={snapshot} />
+          <InsightsCard snapshot={snapshot} />
         </div>
       </div>
 
@@ -550,7 +551,7 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
             )}
           </div>
 
-          <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0 }}>
+          <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
             <div className="row-between" style={{ marginBottom: 6 }}>
               <div className="row gap-6">
                 <FolderOpen size={13} className="t-accent" />
@@ -559,7 +560,40 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
               <span className="tiny t-muted">{agent?.tool_result_files.length ?? 0} 个</span>
             </div>
             {(agent?.tool_result_files ?? []).length === 0 ? (
-              <div className="tiny t-muted" style={{ padding: '12px 0' }}>暂无落盘文件</div>
+              <div
+                style={{
+                  flex: 1,
+                  minHeight: 88,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 3,
+                  borderRadius: 10,
+                  border: '1px dashed rgb(var(--ink-rgb) / 0.11)',
+                  background: 'rgb(var(--ink-rgb) / 0.018)',
+                  padding: '10px 8px',
+                  textAlign: 'center',
+                }}
+              >
+                <span
+                  style={{
+                    width: 28,
+                    height: 28,
+                    borderRadius: 9,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    background: 'rgb(var(--accent-rgb) / 0.1)',
+                    color: 'rgb(var(--accent-rgb))',
+                    marginBottom: 2,
+                  }}
+                >
+                  <FolderOpen size={14} />
+                </span>
+                <span style={{ fontSize: '0.88rem', fontWeight: 600 }} className="t-muted">暂无落盘文件</span>
+                <span className="tiny t-muted">工具结果过大时会自动保存到这里</span>
+              </div>
             ) : (
               <table className="tbl" style={{ fontSize: '0.84rem' }}>
                 <thead>

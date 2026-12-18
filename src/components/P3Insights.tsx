@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeftRight, ArrowUpRight, Check, ChevronDown, ChevronRight, Copy, Download, Flame, FolderOpen, FolderTree, Layers, ShieldAlert, Sparkles, Swords, X } from 'lucide-react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeftRight, ArrowUpRight, Check, ChevronDown, ChevronRight, Copy, Download, Flame, FolderOpen, FolderTree, Layers, Lightbulb, ShieldAlert, Sparkles, Swords, X } from 'lucide-react';
 import type { AgentInfo, SnapshotPayload } from '../types';
 import { getAgentDetail, isTauri } from '../lib/api';
 import { compactTok, fmtInt, fmtPoints, money, pointsOf, sessionLabel } from '../lib/format';
@@ -32,7 +32,7 @@ export function ToolHealthCard({ snapshot }: { snapshot: SnapshotPayload }) {
       {rows.length === 0 ? (
         <EmptyHint text="暂无工具调用统计数据；触发几次对话或工具调用后再来查看。" />
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 7, flex: 1, justifyContent: 'space-between' }}>
           {rows.slice(0, 6).map((r, i) => (
             <div key={r.name} className="glass-inset" style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 4 }}>
               <div className="row-between gap-8">
@@ -79,15 +79,37 @@ export function ZombieSkillCard({ snapshot }: { snapshot: SnapshotPayload }) {
         <span className="tiny t-muted">近 30 天 · {rows.length} 个未触发</span>
       </div>
       {rows.length === 0 ? (
-        <EmptyHint text="未发现僵尸 Skill：近 30 天加载进上下文的 Skill 说明都曾被触发，或尚未加载 Skill 文件。" />
+        <div className="glass-inset row gap-8" style={{ padding: '10px 12px', alignItems: 'center', flex: 1 }}>
+          <span
+            style={{
+              width: 28,
+              height: 28,
+              borderRadius: 9,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              background: 'rgb(var(--jade-rgb) / 0.13)',
+              color: 'rgb(var(--jade-rgb))',
+              flex: 'none',
+            }}
+          >
+            <Check size={14} />
+          </span>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontWeight: 600, fontSize: '0.92rem' }}>没有僵尸 Skill</div>
+            <div className="tiny t-muted" style={{ marginTop: 2, lineHeight: 1.45 }}>
+              近 30 天加载进上下文的 Skill 都实际触发过；未加载 Skill 文件时暂无统计。
+            </div>
+          </div>
+        </div>
       ) : (
         <>
           <div className="glass-inset row-between gap-8" style={{ padding: '9px 11px' }}>
             <span className="tiny t-muted">关闭后每轮可立刻省下约</span>
             <span className="mono" style={{ fontWeight: 700, color: 'rgb(var(--amber-rgb))' }}>{fmtInt(totalTok)} tok</span>
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-            {rows.slice(0, 6).map((r) => (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 7, flex: 1, justifyContent: 'space-between' }}>
+            {rows.slice(0, 4).map((r) => (
               <div key={r.skill} className="glass-inset row-between gap-8" style={{ padding: '8px 10px' }}>
                 <div style={{ minWidth: 0 }}>
                   <div className="truncate" style={{ fontWeight: 700, fontSize: '0.92rem' }} title={r.sample_file || r.skill}>{r.skill}</div>
@@ -98,10 +120,11 @@ export function ZombieSkillCard({ snapshot }: { snapshot: SnapshotPayload }) {
                 <span className="mono tiny" style={{ fontWeight: 700, flex: 'none' }}>{fmtInt(r.est_tokens)} tok</span>
               </div>
             ))}
+            {rows.length > 4 && <div className="tiny t-muted">另有 {rows.length - 4} 个未触发 Skill</div>}
           </div>
+          <div className="tiny t-muted">近 30 天已加载但未出现在工具调用中的 Skill</div>
         </>
       )}
-      <div className="tiny t-muted">近 30 天已加载但未出现在工具调用中的 Skill</div>
     </div>
   );
 }
@@ -115,7 +138,9 @@ export function ProjectsCard({ snapshot }: { snapshot: SnapshotPayload }) {
   const rows = snapshot.project_ledger ?? [];
   const rate = snapshot.settings.points_per_cny > 0 ? snapshot.settings.points_per_cny : 100;
   const maxCost = Math.max(...rows.map((r) => r.cost_cny), 0);
+  const totalCost = rows.reduce((a, r) => a + r.cost_cny, 0);
   const setDashView = usePowertoolsStore((s) => s.setDashView);
+  const visible = rows.slice(0, 4);
   return (
     <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 9 }}>
       <div className="row-between" style={{ marginBottom: 0 }}>
@@ -124,7 +149,7 @@ export function ProjectsCard({ snapshot }: { snapshot: SnapshotPayload }) {
           <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>项目 / 工作区账单</span>
         </div>
         <div className="row gap-6">
-          <span className="tiny t-muted">全部会话 · {rows.length} 个项目</span>
+          <span className="tiny t-muted">全部会话 · {rows.length} 个项目{rows.length > 0 ? ` · 合计 ${fmtPoints(pointsOf(totalCost, rate))} 点` : ''}</span>
           <button type="button" className="btn" style={{ height: 24, fontSize: '0.82rem', padding: '0 8px' }} onClick={() => setDashView('projects')} title="查看每个项目下的全部会话与费用明细">
             查看全部 <ArrowUpRight size={12} />
           </button>
@@ -133,8 +158,8 @@ export function ProjectsCard({ snapshot }: { snapshot: SnapshotPayload }) {
       {rows.length === 0 ? (
         <EmptyHint text="工具调用参数里尚未发现工作区绝对路径（读写文件、执行命令带项目路径后会自动归户）。" />
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-          {rows.slice(0, 6).map((r, i) => {
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 7, flex: 1, justifyContent: 'space-between' }}>
+          {visible.map((r, i) => {
             const base = folderBase(r.project);
             const share = maxCost > 0 ? Math.max(3, (r.cost_cny / maxCost) * 100) : 0;
             return (
@@ -165,9 +190,137 @@ export function ProjectsCard({ snapshot }: { snapshot: SnapshotPayload }) {
               </div>
             );
           })}
+          {rows.length > visible.length && (
+            <button
+              type="button"
+              className="btn"
+              style={{ height: 26, fontSize: '0.84rem', alignSelf: 'flex-start', padding: '0 9px' }}
+              onClick={() => setDashView('projects')}
+            >
+              另有 {rows.length - visible.length} 个项目 · 查看全部 <ArrowUpRight size={12} />
+            </button>
+          )}
         </div>
       )}
       <div className="tiny t-muted">按工作区路径归入主项目 · 项目消耗 = 会话消耗之和</div>
+    </div>
+  );
+}
+
+type InsightItem = {
+  tone: 'coral' | 'amber' | 'accent' | 'jade';
+  icon: ReactNode;
+  title: string;
+  detail: string;
+  onClick?: () => void;
+};
+
+/** 一眼洞察：把近 30 天工具 / 项目数据提炼成两条关键结论，填满右侧信息栏并可直接跳转排查 */
+export function InsightsCard({ snapshot }: { snapshot: SnapshotPayload }) {
+  const setDashView = usePowertoolsStore((s) => s.setDashView);
+  const rate = snapshot.settings.points_per_cny > 0 ? snapshot.settings.points_per_cny : 100;
+  const tools = snapshot.tool_health ?? [];
+  const projects = [...(snapshot.project_ledger ?? [])].sort((a, b) => b.cost_cny - a.cost_cny);
+  const topTool = tools[0];
+  const errorTool = [...tools].filter((t) => t.errors > 0).sort((a, b) => b.errors - a.errors || b.error_rate - a.error_rate)[0];
+  const topProject = projects[0];
+  const totalProjectCost = projects.reduce((a, r) => a + r.cost_cny, 0);
+  const items: InsightItem[] = [];
+  if (topTool && topTool.result_tokens > 0) {
+    items.push({
+      tone: topTool.context_share >= 40 ? 'coral' : 'accent',
+      icon: <Flame size={14} />,
+      title: `${topTool.name} 占工具结果 ${topTool.context_share.toFixed(1)}%`,
+      detail: `均 ${fmtInt(topTool.avg_result_tokens)} tok/次 · ${fmtInt(topTool.calls)} 次调用`,
+    });
+  }
+  if (errorTool) {
+    items.push({
+      tone: 'amber',
+      icon: <ShieldAlert size={14} />,
+      title: `${errorTool.name} 报错 ${fmtInt(errorTool.errors)} 次，工具中最多`,
+      detail: `报错率 ${errorTool.error_rate.toFixed(1)}% · 点击查看异常记录`,
+      onClick: () => setDashView('anomalies'),
+    });
+  }
+  if (items.length < 2 && topProject && totalProjectCost > 0) {
+    items.push({
+      tone: 'accent',
+      icon: <FolderTree size={14} />,
+      title: `${folderBase(topProject.project)} 占项目消耗 ${((topProject.cost_cny / totalProjectCost) * 100).toFixed(0)}%`,
+      detail: `${fmtPoints(pointsOf(topProject.cost_cny, rate))} 点 · ${topProject.session_count} 个会话 · ${fmtInt(topProject.tool_calls)} 次调用`,
+      onClick: () => setDashView('projects'),
+    });
+  }
+  if (items.length === 0) {
+    items.push({
+      tone: 'jade',
+      icon: <Check size={14} />,
+      title: '近 30 天样本还不够',
+      detail: '产生工具调用和项目花费后，这里会自动提炼关键结论。',
+    });
+  }
+  const shown = items.slice(0, 2);
+  return (
+    <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0, flex: '1 1 auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div className="row-between" style={{ marginBottom: 0 }}>
+        <div className="row gap-6">
+          <Lightbulb size={14} className="t-amber" />
+          <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>一眼洞察</span>
+        </div>
+        <span className="tiny t-muted">近 30 天数据自动提炼</span>
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 7, flex: 1, justifyContent: 'space-between' }}>
+        {shown.map((it, idx) => (
+          <button
+            key={idx}
+            type="button"
+            disabled={!it.onClick}
+            onClick={it.onClick}
+            className={it.onClick ? 'row-hover' : undefined}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 9,
+              padding: '8px 10px',
+              borderRadius: 10,
+              border: '1px solid rgb(var(--ink-rgb) / 0.07)',
+              background: 'rgb(var(--ink-rgb) / 0.025)',
+              textAlign: 'left',
+              color: 'inherit',
+              width: '100%',
+              cursor: it.onClick ? 'pointer' : 'default',
+              font: 'inherit',
+              opacity: 1,
+            }}
+          >
+            <span
+              style={{
+                width: 26,
+                height: 26,
+                borderRadius: 8,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                background: `rgb(var(--${it.tone}-rgb) / 0.13)`,
+                color: `rgb(var(--${it.tone}-rgb))`,
+                flex: 'none',
+              }}
+            >
+              {it.icon}
+            </span>
+            <span style={{ minWidth: 0, flex: 1, display: 'block' }}>
+              <span style={{ display: 'block', fontWeight: 600, fontSize: '0.9rem', lineHeight: 1.35, color: 'rgb(var(--ink-rgb))' }} className="truncate">
+                {it.title}
+              </span>
+              <span className="tiny t-muted truncate" style={{ display: 'block', marginTop: 1, fontSize: '0.82rem' }}>
+                {it.detail}
+              </span>
+            </span>
+            {it.onClick && <ArrowUpRight size={13} className="t-muted" style={{ flex: 'none' }} />}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

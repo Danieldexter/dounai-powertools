@@ -844,6 +844,27 @@ mark.hl {
     grid-template-columns: 1fr;
   }
 }
+/* 总览 P3 区块：左侧工具榜单自适应高度，右侧三卡铺满同一列，避免大片留白 */
+.p3-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: stretch;
+}
+.p3-grid > * {
+  min-width: 0;
+}
+.p3-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+@media (max-width: 1200px) {
+  .p3-grid {
+    grid-template-columns: 1fr;
+  }
+}
 .set-ctrl {
   flex: none;
   display: flex;
