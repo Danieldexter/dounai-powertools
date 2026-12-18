@@ -89,7 +89,6 @@ export function PetStageWindow() {
   const menuRef = useRef<{ x: number; y: number } | null>(null);
   const leaseRef = useRef(false);
   const dragRef = useRef<GrabInfo | null>(null);
-  const clickTimerRef = useRef<number | null>(null);
   const lastTapRef = useRef(0);
   const lastMouseRef = useRef({ x: window.innerWidth * 0.7, y: window.innerHeight * 0.6 });
   const lastHitRef = useRef({ cx: -99999, cy: -99999, r: -1, drag: false, t: 0 });
@@ -329,26 +328,16 @@ export function PetStageWindow() {
   const handleTap = useCallback(
     (region: 'head' | 'belly' | 'body') => {
       const eng = engRef.current!;
-      // 戳肚皮保留互动动画，但单击仍会继续走「打开面板」逻辑，避免点身体中间像没反应
-      if (region === 'belly') eng.poke();
       const now = performance.now();
+      // 双击打开分析台；平时单击只逗豆奶（头部开心 / 身体戳一戳），不再打开面板
       if (now - lastTapRef.current < 300) {
         lastTapRef.current = 0;
-        if (clickTimerRef.current) {
-          window.clearTimeout(clickTimerRef.current);
-          clickTimerRef.current = null;
-        }
         openPanelOrDashboard(true);
         return;
       }
       lastTapRef.current = now;
-      if (clickTimerRef.current) window.clearTimeout(clickTimerRef.current);
-      clickTimerRef.current = window.setTimeout(() => {
-        clickTimerRef.current = null;
-        const settings = usePowertoolsStore.getState().snapshot?.settings;
-        if (settings?.pet_click_open === false) return;
-        openPanelOrDashboard(false);
-      }, 280);
+      if (region === 'head') eng.cheer();
+      else eng.poke();
     },
     [openPanelOrDashboard],
   );
@@ -358,7 +347,7 @@ export function PetStageWindow() {
       e.preventDefault();
       e.stopPropagation();
       const x = Math.min(Math.max(8, e.clientX), window.innerWidth - 196);
-      const y = Math.min(Math.max(8, e.clientY), window.innerHeight - 286);
+      const y = Math.min(Math.max(8, e.clientY), window.innerHeight - 396);
       setMenu({ x, y });
       return;
     }
@@ -514,7 +503,7 @@ export function PetStageWindow() {
       <div
         role="button"
         aria-label={`豆奶桌宠 · ${PET_ACTIONS_META[frame.action].label}`}
-        title={`${pet.title} · 拖动可抛掷 · 摸头 · 戳肚皮 · 右键菜单`}
+        title={`${pet.title} · 单击逗豆奶 · 双击打开分析台 · 右键菜单打开面板 · 拖动可抛掷`}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={(e) => endGrab(e)}
@@ -679,6 +668,12 @@ export function PetStageWindow() {
             }}
           >
             <div style={{ padding: '4px 10px 6px', fontSize: '0.78rem', fontWeight: 700, letterSpacing: '.06em', opacity: 0.55 }}>豆奶 · 快捷菜单</div>
+            <button type="button" className="pet-stage-menu-btn" onClick={() => openPanelOrDashboard(false)}>
+              <span className="pet-stage-menu-dot" /> 打开面板
+            </button>
+            <button type="button" className="pet-stage-menu-btn" onClick={() => openPanelOrDashboard(true)}>
+              <span className="pet-stage-menu-dot" /> 打开分析台
+            </button>
             <button type="button" className="pet-stage-menu-btn" data-active={stageMode === 'free'} onClick={() => { setModePersist('free'); setMenu(null); }}>
               <span className="pet-stage-menu-dot" /> 自由漫步
             </button>
@@ -733,7 +728,7 @@ export function PetStageWindow() {
             whiteSpace: 'nowrap',
           }}
         >
-          拖动豆奶可抛掷 · 摸摸头 · 戳肚皮 · 右键菜单 · 双击打开分析台
+          单击逗豆奶 · 右键菜单打开面板 · 拖动可抛掷 · 双击打开分析台
         </div>
       )}
       {/* 久坐提醒气泡 */}

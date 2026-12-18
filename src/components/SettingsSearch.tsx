@@ -390,7 +390,8 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
           {
             key: 'pet_roam',
             label: '桌宠自动漫步',
-            kws: '桌宠 pet 漫步 roam 走动 动画',
+            hint: '单击逗豆奶，右键菜单打开面板',
+            kws: '桌宠 pet 漫步 roam 走动 动画 单击 逗 右键 面板',
             ctrl: <Switch on={!!s.pet_roam} onChange={(v) => update({ pet_roam: v })} label="桌宠自动漫步" />,
           },
           {
@@ -399,12 +400,6 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
             hint: '穿透后鼠标可点到后方窗口，用热键唤回',
             kws: '桌宠 pet 穿透 click through 鼠标 点击',
             ctrl: <Switch on={!!s.pet_click_through} onChange={(v) => update({ pet_click_through: v })} label="桌宠点击穿透" />,
-          },
-          {
-            key: 'pet_click_open',
-            label: '点击桌宠打开面板',
-            kws: '桌宠 pet 点击 打开 面板',
-            ctrl: <Switch on={!!s.pet_click_open} onChange={(v) => update({ pet_click_open: v })} label="点击桌宠打开面板" />,
           },
           {
             key: 'dock_edge',
