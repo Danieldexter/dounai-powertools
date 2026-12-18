@@ -1280,10 +1280,10 @@ function AnomaliesView({ snapshot, selectedId }: { snapshot: SnapshotPayload; se
   const kindName: Record<string, string> = { tool_result: '工具输出', memory: '记忆文件', message: '消息内容', sysfile: '系统/技能文件' };
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '1.15fr 1fr', gap: 12 }}>
+    <div className="anom-layout">
       {/* 左：异常中心 */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
-        <div className="glass-card" style={{ padding: '13px 14px' }}>
+      <div className="anom-left">
+        <div className="glass-card" style={{ padding: '13px 14px', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
           <div className="row-between gap-8" style={{ marginBottom: 10 }}>
             <div className="row gap-6" style={{ minWidth: 0 }}>
               <ShieldCheck size={14} className="t-accent" />
@@ -1356,7 +1356,7 @@ function AnomaliesView({ snapshot, selectedId }: { snapshot: SnapshotPayload; se
       </div>
 
       {/* 右：上下文体检 */}
-      <div className="glass-card" style={{ padding: '13px 14px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="glass-card anom-audit" style={{ padding: '13px 14px', minWidth: 0, minHeight: 0, overflowY: 'auto' }}>
         <div className="row-between">
           <div className="row gap-6">
             <Stethoscope size={14} className="t-accent" />
@@ -1620,9 +1620,9 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
         {totalsRow}
       </div>
 
-      {/* 热力图与压缩事件并排：窗内放大活力图，点击格子筛选当日会话 */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1.25fr 1fr', gap: 12, alignItems: 'start' }}>
-        <div className="glass-card" style={{ padding: '13px 16px 12px', minWidth: 0 }}>
+      {/* 热力图与压缩事件并排：两侧等高自适应，右栏内容撑满不留空白 */}
+      <div className="trends-mid">
+        <div className="glass-card" style={{ padding: '13px 16px 12px', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
           <div className="row-between" style={{ marginBottom: 10, gap: 8, flexWrap: 'wrap' }}>
             <div className="row gap-8">
               <span className="row gap-6">
@@ -1663,7 +1663,7 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
           )}
         </div>
 
-        <div className="glass-card" style={{ padding: '13px 14px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div className="glass-card" style={{ padding: '13px 14px', minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div className="row-between" style={{ marginBottom: 0 }}>
             <div className="row gap-6">
               <Wrench size={15} className="t-accent" />
@@ -1696,7 +1696,7 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
               </div>
             </div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 7, flex: 1 }}>
+            <div className="compact-scroll" style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
               {trend.compact_events.map((e) => {
                 const key = `${e.id}-${e.ts}`;
                 const opened = openCompact === key;
@@ -1868,7 +1868,16 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
         )}
       </div>
 
-      <ModelCompareCard compare={snapshot.compare} pricing={pricing} wide inTok={cost.today_in} outTok={cost.today_out} />
+      <ModelCompareCard
+        compare={snapshot.compare}
+        pricing={pricing}
+        wide
+        inTok={cost.today_in}
+        outTok={cost.today_out}
+        projects={snapshot.project_ledger}
+        sessions={snapshot.sessions}
+        activeSession={snapshot.active.session}
+      />
 
       {/* 全屏放大检视弹层：92vw × 88vh，图表按容器真实像素重绘 */}
       {zoom && (

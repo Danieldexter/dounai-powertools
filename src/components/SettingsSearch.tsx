@@ -15,6 +15,7 @@ import {
   FileJson,
   X,
   RotateCcw,
+  Keyboard,
 } from 'lucide-react';
 import type { RangeKey, SnapshotPayload, ThemeName, UserSettings } from '../types';
 import { pct } from '../lib/format';
@@ -96,11 +97,13 @@ function Section({ title, icon, rows, wide = false }: { title: string; icon: Rea
         <span className="t-accent row" style={{ display: 'inline-flex' }}>{icon}</span>
         {title}
       </div>
-      {rows.map((r) => (
-        <SetRow key={r.key} label={r.label} hint={r.hint}>
-          {r.ctrl}
-        </SetRow>
-      ))}
+      <div className="set-rows">
+        {rows.map((r) => (
+          <SetRow key={r.key} label={r.label} hint={r.hint}>
+            {r.ctrl}
+          </SetRow>
+        ))}
+      </div>
     </div>
   );
 }
@@ -115,7 +118,19 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
   const [q, setQ] = useState('');
   const [sub, setSub] = useState<'settings' | 'pricing'>('settings');
   const [reportRange, setReportRange] = useState<RangeKey>('today');
+  const [colCount, setColCount] = useState(3);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!wide) return;
+    const updateCols = () => {
+      const w = window.innerWidth;
+      setColCount(w >= 1600 ? 3 : w >= 1000 ? 2 : 1);
+    };
+    updateCols();
+    window.addEventListener('resize', updateCols);
+    return () => window.removeEventListener('resize', updateCols);
+  }, [wide]);
 
   const update = (patch: Record<string, unknown>) => {
     void updateSettings(patch);
@@ -406,6 +421,12 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
               </div>
             ),
           },
+        ],
+      },
+      {
+        title: '快捷键与启动',
+        icon: <Keyboard size={13} />,
+        rows: [
           {
             key: 'hotkey_panel',
             label: '唤出 / 收起面板热键',
@@ -512,6 +533,20 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
       .filter((sec) => sec.rows.length > 0);
   }, [sections, query]);
 
+  /** 宽屏设置卡片按实际行数做瀑布流分栏：自动分配到最矮的一列，避免某列底部大片留白 */
+  const columns = useMemo(() => {
+    if (!wide || query || colCount <= 1) return [filtered];
+    const cols: SectionDef[][] = Array.from({ length: colCount }, () => []);
+    const heights = Array.from({ length: colCount }, () => 0);
+    for (const sec of filtered) {
+      let target = 0;
+      for (let i = 1; i < colCount; i++) if (heights[i] < heights[target]) target = i;
+      cols[target].push(sec);
+      heights[target] += sec.rows.length + 1.1;
+    }
+    return cols.filter((c) => c.length > 0);
+  }, [filtered, colCount, wide, query]);
+
   const pricingKws = `价目 价格 单价 定价 汇率 币种 模型 pricing 补录 高峰 基准 ${modelNames.join(' ')}`.toLowerCase();
   const pricingMatch = !query || pricingKws.includes(query) || termsEvery(query, pricingKws);
   const showPricing = wide ? pricingMatch : query ? pricingMatch : sub === 'pricing';
@@ -570,11 +605,23 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
 
       {showSettings && filtered.length > 0 && (
         wide ? (
-          <div className="settings-grid">
-            {filtered.map((sec) => (
-              <Section key={sec.title} title={sec.title} icon={sec.icon} rows={sec.rows} wide />
-            ))}
-          </div>
+          query || colCount <= 1 ? (
+            <div className="settings-grid">
+              {filtered.map((sec) => (
+                <Section key={sec.title} title={sec.title} icon={sec.icon} rows={sec.rows} wide />
+              ))}
+            </div>
+          ) : (
+            <div className="settings-masonry" style={{ gridTemplateColumns: `repeat(${Math.min(colCount, columns.length)}, minmax(0, 1fr))` }}>
+              {columns.map((col, i) => (
+                <div key={i} className="settings-col">
+                  {col.map((sec) => (
+                    <Section key={sec.title} title={sec.title} icon={sec.icon} rows={sec.rows} wide />
+                  ))}
+                </div>
+              ))}
+            </div>
+          )
         ) : (
           filtered.map((sec) => <Section key={sec.title} title={sec.title} icon={sec.icon} rows={sec.rows} />)
         )

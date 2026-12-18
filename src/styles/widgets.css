@@ -1111,3 +1111,229 @@ mark.hl {
     backdrop-filter: none;
   }
 }
+
+/* ============ 自适应铺满与留白治理 ============ */
+
+/* 异常中心：左右两栏铺满视口高度，左列表 / 右体检各自窗内滚动 */
+.anom-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: stretch;
+  height: calc(100vh - 86px);
+  min-height: 520px;
+}
+.anom-left {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.anom-left > .glass-card {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.anom-audit {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.anom-layout .anom-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+}
+@media (max-width: 1120px) {
+  .anom-layout {
+    grid-template-columns: 1fr;
+    height: auto;
+    min-height: 0;
+  }
+  .anom-left > .glass-card {
+    min-height: 420px;
+  }
+  .anom-layout .anom-scroll {
+    max-height: 52vh;
+  }
+  .anom-audit {
+    overflow: visible !important;
+  }
+}
+
+/* 趋势与比价：活力图与右侧信息列等高，右栏撑满不留空洞 */
+.trends-mid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: stretch;
+}
+.trends-mid > * {
+  min-width: 0;
+}
+.trends-mid .compact-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
+}
+@media (max-width: 1100px) {
+  .trends-mid {
+    grid-template-columns: 1fr;
+  }
+  .trends-mid .compact-scroll {
+    max-height: 260px;
+  }
+}
+
+/* 设置页宽屏：按卡片行数动态分列，列底对齐、卡片内行距弹性铺满 */
+.settings-masonry {
+  display: grid;
+  gap: 10px;
+  align-items: stretch;
+}
+.settings-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.settings-col > .glass-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.settings-col > .glass-card:last-child {
+  flex: 1;
+}
+.settings-col .set-rows {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+}
+
+/* 换模型比价宽屏网格：铺满宽度、压缩高度，今日/按项目/按对话范围切换 */
+.compare-scope-seg button {
+  height: 26px;
+  font-size: 0.78rem;
+  padding: 0 9px;
+}
+.compare-target-select {
+  max-width: 320px;
+  height: 28px;
+  font-size: 0.8rem;
+}
+.cmp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 8px;
+}
+.cmp-cell {
+  min-width: 0;
+  padding: 8px 10px 7px;
+  border-radius: 12px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.07);
+  background: rgb(var(--card-rgb) / 0.42);
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.cmp-cell:hover {
+  border-color: rgb(var(--ink-rgb) / 0.16);
+  background: rgb(var(--card-rgb) / 0.62);
+}
+.cmp-cell[data-current="true"] {
+  border-color: rgb(var(--accent-rgb) / 0.5);
+  background: rgb(var(--accent-rgb) / 0.08);
+  box-shadow: inset 0 0 0 1px rgb(var(--accent-rgb) / 0.12);
+}
+.cmp-cell-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.cmp-rank {
+  flex: none;
+  width: 16px;
+  font-size: 0.68rem;
+  color: rgb(var(--muted-rgb));
+  text-align: right;
+}
+.cmp-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+.cmp-cell[data-current="true"] .cmp-name {
+  font-weight: 700;
+}
+.cmp-mult {
+  flex: none;
+  font-size: 0.72rem;
+  color: rgb(var(--muted-rgb));
+}
+.cmp-bar {
+  height: 3px;
+  border-radius: 2px;
+  background: rgb(var(--ink-rgb) / 0.07);
+  overflow: hidden;
+  margin: 5px 0 5px 22px;
+}
+.cmp-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+}
+.cmp-cell-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  padding-left: 22px;
+}
+.cmp-cost {
+  font-size: 0.84rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.cmp-delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+.cmp-save {
+  color: rgb(var(--jade-rgb));
+  font-weight: 600;
+}
+.cmp-extra {
+  color: rgb(var(--coral-rgb));
+  font-weight: 600;
+}
+.cmp-flat {
+  color: rgb(var(--muted-rgb));
+}
+.cmp-current {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgb(var(--accent-rgb) / 0.16);
+  color: rgb(var(--accent-rgb));
+  font-size: 0.68rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+@media (max-width: 900px) {
+  .cmp-grid {
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  }
+}
