@@ -1,0 +1,469 @@
+//! 全工作区透明桌宠舞台（Windows）：无边框、无焦点、默认全穿透的顶层全屏窗口。
+//!
+//! 前端在 `#/pet-stage` 里跑 60fps 物理与行为引擎，只上报豆奶当前命中圆 `[cx, cy, r]`（物理像素）；
+//! 本模块以 30Hz 在 Rust 侧读全局光标：
+//! - 光标进入命中圆（或前端正在拖拽）→ 去掉 `WS_EX_TRANSPARENT` 获得点击，`SWP_NOZORDER | SWP_NOACTIVATE` 保持置顶与不抢焦点；
+//! - 光标离开 120ms 后立即恢复 `WS_EX_TRANSPARENT` 全穿透；
+//! - 前台是截图工具（微信 / QQ / Snipaste / PixPin / 系统截图）覆盖率 ≥60% 或全屏应用时退让 `HWND_NOTOPMOST` 并强制穿透；
+//! - 读取豆包窗口矩形作为「停靠豆包顶栏」的栖息边缘，并向前端广播 `dounai://pet-stage`。
+
+use serde::Serialize;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager};
+
+#[derive(Default, Clone, Copy)]
+struct HitState {
+    cx: f64,
+    cy: f64,
+    r: f64,
+    dragging: bool,
+    manual_through: bool,
+}
+
+static HIT: OnceLock<Mutex<HitState>> = OnceLock::new();
+
+fn hit() -> &'static Mutex<HitState> {
+    HIT.get_or_init(|| Mutex::new(HitState::default()))
+}
+
+/// 前端上报命中圆（物理像素）与拖拽锁定；r<=0 表示暂时不需要点击。
+pub fn update_hitbox(cx: f64, cy: f64, r: f64, dragging: bool) {
+    if let Ok(mut s) = hit().lock() {
+        s.cx = cx;
+        s.cy = cy;
+        s.r = if r.is_finite() && r > 0.0 { r } else { 0.0 };
+        s.dragging = dragging;
+    }
+}
+
+/// 设置里的「桌宠点击穿透」或 Alt+Shift+W：强制全穿透（r 仍上报但被 Rust 忽略）。
+pub fn set_manual_through(on: bool) {
+    if let Ok(mut s) = hit().lock() {
+        s.manual_through = on;
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub struct StageEvent {
+    pub cursor_x: i32,
+    pub cursor_y: i32,
+    pub work_x: i32,
+    pub work_y: i32,
+    pub work_w: i32,
+    pub work_h: i32,
+    pub doubao: Option<[i32; 4]>,
+    pub yielded: bool,
+    pub manual_through: bool,
+    pub granted: bool,
+}
+
+#[cfg(target_os = "windows")]
+mod win {
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    pub const EX_LAYERED: u32 = 0x0008_0000;
+    pub const EX_TRANSPARENT: u32 = 0x0000_0020;
+    pub const EX_TOOLWINDOW: u32 = 0x0000_0080;
+    pub const EX_NOACTIVATE: u32 = 0x0800_0000;
+    pub const EX_TOPMOST: u32 = 0x0000_0008;
+
+    pub fn work_area() -> RECT {
+        let mut r = RECT::default();
+        unsafe {
+            let _ = SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                Some(&mut r as *mut RECT as *mut core::ffi::c_void),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            );
+        }
+        if r.right <= r.left || r.bottom <= r.top {
+            unsafe {
+                r = RECT {
+                    left: 0,
+                    top: 0,
+                    right: GetSystemMetrics(SM_CXSCREEN),
+                    bottom: GetSystemMetrics(SM_CYSCREEN),
+                };
+            }
+        }
+        r
+    }
+
+    pub fn cursor() -> POINT {
+        let mut p = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+        }
+        p
+    }
+
+    pub fn ex_style(hwnd: HWND) -> u32 {
+        unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 }
+    }
+
+    pub fn set_ex_style(hwnd: HWND, ex: u32) {
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
+        }
+    }
+
+    pub fn style_window(hwnd: HWND, ex: u32) {
+        set_ex_style(hwnd, ex);
+    }
+
+    pub fn topmost(hwnd: HWND, on: bool) {
+        unsafe {
+            if on {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            } else {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_NOTOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+
+    pub fn raise_without_activate(hwnd: HWND, wa: RECT, pos: bool) {
+        unsafe {
+            if pos {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    wa.left,
+                    wa.top,
+                    wa.right - wa.left,
+                    wa.bottom - wa.top,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            } else {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+            }
+        }
+    }
+
+    fn window_text(hwnd: HWND) -> String {
+        unsafe {
+            let len = GetWindowTextLengthW(hwnd);
+            if len <= 0 || len > 300 {
+                return String::new();
+            }
+            let mut buf = vec![0u16; (len + 1) as usize];
+            let n = GetWindowTextW(hwnd, &mut buf);
+            if n <= 0 {
+                return String::new();
+            }
+            String::from_utf16_lossy(&buf[..n as usize])
+        }
+    }
+
+    fn class_name(hwnd: HWND) -> String {
+        unsafe {
+            let mut buf = [0u16; 128];
+            let n = GetClassNameW(hwnd, &mut buf);
+            if n <= 0 {
+                return String::new();
+            }
+            String::from_utf16_lossy(&buf[..n as usize])
+        }
+    }
+
+    fn is_own_process(hwnd: HWND) -> bool {
+        unsafe {
+            let mut pid = 0u32;
+            let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid as *mut u32));
+            pid == std::process::id()
+        }
+    }
+
+    fn is_shell(hwnd: HWND, class: &str) -> bool {
+        let _ = hwnd;
+        matches!(
+            class,
+            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow"
+        )
+    }
+
+    /// 前台覆盖率 ≥60% 的截图工具或 ≥96% 的全屏应用 → 桌宠退让。
+    pub fn foreground_yields(stage: HWND) -> bool {
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.0.is_null() || fg == stage || is_own_process(fg) {
+                return false;
+            }
+            let class = class_name(fg);
+            if is_shell(fg, &class) {
+                return false;
+            }
+            let mut rect = RECT::default();
+            if GetWindowRect(fg, &mut rect).is_err() {
+                return false;
+            }
+            let w = (rect.right - rect.left).max(0) as f64;
+            let h = (rect.bottom - rect.top).max(0) as f64;
+            let sw = GetSystemMetrics(SM_CXSCREEN).max(1) as f64;
+            let sh = GetSystemMetrics(SM_CYSCREEN).max(1) as f64;
+            let coverage = (w * h) / (sw * sh);
+            let title = window_text(fg).to_lowercase();
+            let class_l = class.to_lowercase();
+            let hay = format!("{title} {class_l}");
+            let capture = [
+                "snipaste",
+                "pixpin",
+                "snippingtool",
+                "screensketch",
+                "screenclippinghost",
+                "wechat",
+                "weixin",
+                "wxwork",
+                "qq.exe",
+                "tim.exe",
+            ]
+            .iter()
+            .any(|k| hay.contains(k));
+            if capture && coverage >= 0.6 {
+                return true;
+            }
+            // 无边框全屏应用 / 全屏游戏 / 全屏视频
+            coverage >= 0.96
+        }
+    }
+
+    /// 查找豆包工作窗口（可见、足够大、标题含“豆包”），返回物理像素 [left, top, right, bottom]。
+    pub fn doubao_rect() -> Option<[i32; 4]> {
+        struct Ctx {
+            best: Option<[i32; 4]>,
+            best_area: i64,
+        }
+        unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::BOOL {
+            let ctx = &mut *(lparam.0 as *mut Ctx);
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() || is_own_process(hwnd) {
+                return windows::Win32::Foundation::BOOL(1);
+            }
+            let mut rect = RECT::default();
+            if GetWindowRect(hwnd, &mut rect).is_err() {
+                return windows::Win32::Foundation::BOOL(1);
+            }
+            let w = rect.right - rect.left;
+            let h = rect.bottom - rect.top;
+            if w < 260 || h < 160 {
+                return windows::Win32::Foundation::BOOL(1);
+            }
+            let title = window_text(hwnd);
+            if !title.contains("豆包") || title.contains("dounai") {
+                return windows::Win32::Foundation::BOOL(1);
+            }
+            let area = (w as i64) * (h as i64);
+            if area > ctx.best_area {
+                ctx.best_area = area;
+                ctx.best = Some([rect.left, rect.top, rect.right, rect.bottom]);
+            }
+            windows::Win32::Foundation::BOOL(1)
+        }
+        let mut ctx = Ctx { best: None, best_area: 0 };
+        unsafe {
+            let _ = EnumWindows(Some(enum_proc), windows::Win32::Foundation::LPARAM(&mut ctx as *mut Ctx as isize));
+        }
+        ctx.best
+    }
+}
+
+/// 初始化舞台窗口扩展样式（隐藏状态下调用，确保首次 show 也不抢焦点、不进入任务栏、纯透明）。
+pub fn init_window(app: &AppHandle) {
+    #[cfg(target_os = "windows")]
+    if let Some(w) = app.get_webview_window("pet_stage") {
+        if let Ok(h) = w.hwnd() {
+            let hwnd = windows::Win32::Foundation::HWND(h.0);
+            let base = win::ex_style(hwnd) | win::EX_LAYERED | win::EX_TRANSPARENT | win::EX_NOACTIVATE | win::EX_TOOLWINDOW | win::EX_TOPMOST;
+            win::style_window(hwnd, base);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = app;
+}
+
+/// 显示全屏舞台：铺满主屏工作区（任务栏上沿），置顶且不激活。
+pub fn present(app: &AppHandle) -> Result<(), String> {
+    let w = app
+        .get_webview_window("pet_stage")
+        .ok_or_else(|| "pet_stage 窗口不存在".to_string())?;
+    #[cfg(target_os = "windows")]
+    {
+        let h = w.hwnd().map_err(|e| format!("pet_stage hwnd: {e}"))?;
+        let hwnd = windows::Win32::Foundation::HWND(h.0);
+        let wa = win::work_area();
+        let mut st = hit().lock().map(|g| *g).unwrap_or_default();
+        st.manual_through = app
+            .try_state::<crate::AppState>()
+            .and_then(|s| s.engine.lock().ok().map(|e| e.settings.pet_click_through))
+            .unwrap_or(st.manual_through);
+        if let Ok(mut g) = hit().lock() {
+            *g = st;
+        }
+        let wa_r = windows::Win32::Foundation::RECT { left: wa.left, top: wa.top, right: wa.right, bottom: wa.bottom };
+        // 先写入无焦点/穿透/置顶样式，再展示并铺满工作区；全程不激活窗口
+        win::style_window(
+            hwnd,
+            win::ex_style(hwnd) | win::EX_LAYERED | win::EX_TRANSPARENT | win::EX_NOACTIVATE | win::EX_TOOLWINDOW | win::EX_TOPMOST,
+        );
+        let _ = w.show();
+        win::raise_without_activate(hwnd, wa_r, true);
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = w.show();
+        Ok(())
+    }
+}
+
+/// 隐藏舞台（切到其它形态或 close_float_widget）。
+pub fn hide(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("pet_stage") {
+        let _ = w.hide();
+    }
+    if let Ok(mut s) = hit().lock() {
+        s.cx = 0.0;
+        s.cy = 0.0;
+        s.r = 0.0;
+        s.dragging = false;
+    }
+}
+
+/// 30Hz 舞台守护线程：光标命中租约、点击穿透切换、截图/全屏退让、豆包窗口顶缘与事件广播。
+pub fn spawn_monitor(app: AppHandle) {
+    #[cfg(target_os = "windows")]
+    std::thread::spawn(move || {
+        use windows::Win32::Foundation::{HWND, RECT};
+        let mut grant = false;
+        let mut leave_at: Option<Instant> = None;
+        let mut yielded_prev = false;
+        let mut last_cursor = (i32::MIN, i32::MIN);
+        let mut last_emit = Instant::now();
+        let mut last_doubao: Option<[i32; 4]> = None;
+        let mut last_wa: RECT = RECT::default();
+        loop {
+            std::thread::sleep(Duration::from_millis(33));
+            let Some(w) = app.get_webview_window("pet_stage") else { continue };
+            let Ok(h) = w.hwnd() else { continue };
+            let hwnd = HWND(h.0);
+            let visible = unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool() };
+            if !visible {
+                grant = false;
+                leave_at = None;
+                yielded_prev = false;
+                continue;
+            }
+            let wa = win::work_area();
+            let cur = win::cursor();
+            let st = hit().lock().map(|g| *g).unwrap_or_default();
+            let yielded = win::foreground_yields(hwnd);
+            let manual = st.manual_through;
+            let inside = st.r > 2.0
+                && !manual
+                && !yielded
+                && {
+                    let dx = cur.x as f64 - st.cx;
+                    let dy = cur.y as f64 - st.cy;
+                    dx * dx + dy * dy <= st.r * st.r
+                };
+            let want = !manual && !yielded && (inside || st.dragging);
+            if want {
+                grant = true;
+                leave_at = None;
+            } else if grant {
+                let now = Instant::now();
+                match leave_at {
+                    None => leave_at = Some(now),
+                    Some(t) if now.duration_since(t) >= Duration::from_millis(120) => {
+                        grant = false;
+                        leave_at = None;
+                    }
+                    _ => {}
+                }
+            } else {
+                leave_at = None;
+            }
+            let ex = win::ex_style(hwnd);
+            let top_bit = ex & win::EX_TOPMOST;
+            let base = (ex | win::EX_LAYERED | win::EX_NOACTIVATE | win::EX_TOOLWINDOW) & !win::EX_TOPMOST;
+            let want_ex = if grant { base & !win::EX_TRANSPARENT } else { base | win::EX_TRANSPARENT };
+            if want_ex != (ex & !win::EX_TOPMOST) {
+                // 保留置顶位，只切穿透
+                win::set_ex_style(hwnd, top_bit | want_ex);
+                // SWP_NOZORDER | SWP_NOACTIVATE：保层级不抢焦点
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
+                        hwnd,
+                        windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST,
+                        wa.left,
+                        wa.top,
+                        wa.right - wa.left,
+                        wa.bottom - wa.top,
+                        windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER
+                            | windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
+                    );
+                }
+            }
+            if yielded != yielded_prev {
+                yielded_prev = yielded;
+                if yielded {
+                    win::topmost(hwnd, false);
+                    win::set_ex_style(hwnd, (win::ex_style(hwnd) | win::EX_TRANSPARENT) & !win::EX_TOPMOST);
+                } else {
+                    win::topmost(hwnd, true);
+                    win::set_ex_style(hwnd, win::ex_style(hwnd) | win::EX_TOPMOST);
+                }
+            }
+            let now = Instant::now();
+            let moved = last_cursor != (cur.x, cur.y);
+            let wa_changed = last_wa != wa;
+            let doubao = win::doubao_rect();
+            if moved || wa_changed || doubao != last_doubao || now.duration_since(last_emit) > Duration::from_millis(200) {
+                last_cursor = (cur.x, cur.y);
+                last_wa = wa;
+                last_doubao = doubao;
+                last_emit = now;
+                let ev = StageEvent {
+                    cursor_x: cur.x,
+                    cursor_y: cur.y,
+                    work_x: wa.left,
+                    work_y: wa.top,
+                    work_w: wa.right - wa.left,
+                    work_h: wa.bottom - wa.top,
+                    doubao,
+                    yielded,
+                    manual_through: manual,
+                    granted: grant,
+                };
+                let _ = app.emit("dounai://pet-stage", ev);
+            }
+        }
+    });
+    #[cfg(not(target_os = "windows"))]
+    let _ = app;
+}

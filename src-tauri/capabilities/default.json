@@ -1,7 +1,7 @@
 {
   "identifier": "default",
   "description": "dounai Powertools 桌面端默认能力：窗口拖动/置顶、事件、全局热键、通知、开机自启",
-  "windows": ["panel", "dashboard", "pill", "pet", "dock"],
+  "windows": ["panel", "dashboard", "pill", "pet", "pet_stage", "dock"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

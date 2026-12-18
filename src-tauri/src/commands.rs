@@ -162,6 +162,9 @@ pub async fn save_settings(
     if patch.get("auto_start").is_some() {
         crate::apply_autostart(&app, settings.auto_start);
     }
+    if patch.get("pet_click_through").is_some() {
+        crate::desktop::pet_stage::set_manual_through(settings.pet_click_through);
+    }
     Ok(settings)
 }
 
@@ -188,4 +191,10 @@ pub async fn set_window_mode(app: AppHandle, mode: String) -> Result<(), String>
 #[tauri::command]
 pub async fn set_always_on_top(app: AppHandle, on: bool) -> Result<(), String> {
     windows::set_floats_always_on_top(&app, on)
+}
+
+/// 全屏桌宠舞台：前端上报命中圆（物理像素）与拖拽锁定，Rust 侧 30Hz 光标轮询据此切换点击穿透。
+#[tauri::command]
+pub fn pet_stage_hitbox(cx: f64, cy: f64, r: f64, dragging: bool) {
+    crate::desktop::pet_stage::update_hitbox(cx, cy, r, dragging);
 }

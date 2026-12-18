@@ -75,6 +75,21 @@
         "skipTaskbar": true
       },
       {
+        "label": "pet_stage",
+        "title": "dounai Pet Stage",
+        "url": "index.html#/pet-stage",
+        "width": 800,
+        "height": 600,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "visible": false,
+        "skipTaskbar": true,
+        "focus": false
+      },
+      {
         "label": "dock",
         "title": "dounai Dock",
         "url": "index.html#/dock",

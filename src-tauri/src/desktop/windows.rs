@@ -4,7 +4,7 @@
 use crate::AppState;
 use tauri::{AppHandle, Manager, Position, WebviewWindow};
 
-pub const FLOATS: [&str; 4] = ["panel", "pill", "pet", "dock"];
+pub const FLOATS: [&str; 5] = ["panel", "pill", "pet", "pet_stage", "dock"];
 
 fn show_and_focus(app: &AppHandle, label: &str) {
     if let Some(w) = app.get_webview_window(label) {
@@ -29,7 +29,11 @@ pub fn hide_window(app: &AppHandle, label: &str) {
 /// 隐藏所有悬浮窗体（面板 / 胶囊 / 桌宠 / 光刃），保留分析台。
 pub fn hide_floats(app: &AppHandle) {
     for l in FLOATS {
-        hide_window(app, l);
+        if l == "pet_stage" {
+            crate::desktop::pet_stage::hide(app);
+        } else {
+            hide_window(app, l);
+        }
     }
 }
 
@@ -107,8 +111,22 @@ fn position_for_mode(w: &WebviewWindow, mode: &str, dock_left: bool) {
 }
 
 /// 切换窗口形态：panel/pet/pill/dock 互斥显示（悬浮挂件）；dashboard 独立显示并可同时存在。
-pub fn set_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
+pub fn set_mode(app: &AppHandle, mode0: &str) -> Result<(), String> {
+    // Windows 下「桌宠形态」默认进入全屏舞台；pet_corner 保留原来的 150×200 角落小窗。
+    let mode = match mode0 {
+        "pet" if cfg!(target_os = "windows") => "pet_stage",
+        "pet_corner" => "pet",
+        other => other,
+    };
     match mode {
+        "pet_stage" => {
+            for l in FLOATS {
+                if l != "pet_stage" {
+                    hide_window(app, l);
+                }
+            }
+            crate::desktop::pet_stage::present(app)?;
+        }
         "dashboard" => {
             let w = app
                 .get_webview_window("dashboard")
@@ -131,7 +149,11 @@ pub fn set_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
                 .unwrap_or(false);
             for l in FLOATS {
                 if l != mode {
-                    hide_window(app, l);
+                    if l == "pet_stage" {
+                        crate::desktop::pet_stage::hide(app);
+                    } else {
+                        hide_window(app, l);
+                    }
                 }
             }
             if let Some(w) = app.get_webview_window(mode) {
@@ -175,6 +197,7 @@ pub fn toggle_pet_click_through(app: &AppHandle) -> Result<bool, String> {
     if let Some(w) = app.get_webview_window("pet") {
         let _ = w.set_ignore_cursor_events(next);
     }
+    crate::desktop::pet_stage::set_manual_through(next);
     Ok(next)
 }
 

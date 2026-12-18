@@ -2,6 +2,7 @@
 
 pub mod geometry;
 pub mod hotkeys;
+pub mod pet_stage;
 pub mod tray;
 pub mod vibrancy;
 pub mod watcher;

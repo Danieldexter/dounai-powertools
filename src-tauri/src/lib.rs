@@ -85,6 +85,7 @@ pub fn run() -> Result<(), String> {
             commands::save_pricing,
             commands::set_window_mode,
             commands::set_always_on_top,
+            commands::pet_stage_hitbox,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -106,6 +107,9 @@ pub fn run() -> Result<(), String> {
             desktop::vibrancy::apply_theme(&handle, "warm", true);
             // 恢复上次窗口几何（面板 480×740 记忆尺寸 / 看板自适应工作区与最大化状态）
             desktop::geometry::restore(&handle);
+            // 全屏桌宠舞台：先写入无焦点/穿透/工具窗扩展样式，再启动 30Hz 光标命中租约线程
+            desktop::pet_stage::init_window(&handle);
+            desktop::pet_stage::spawn_monitor(handle.clone());
             // 主面板贴屏幕右侧偏上（不遮挡豆包对话输入区）
             let _ = desktop::windows::set_mode(&handle, "panel");
             // 后台线程：runtime 命令、监听脏标记、定时刷新快照并 emit dounai://snapshot

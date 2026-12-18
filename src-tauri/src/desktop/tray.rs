@@ -10,12 +10,14 @@ use tauri_plugin_notification::NotificationExt;
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let open_panel = MenuItem::with_id(app, "open_panel", "打开主面板", true, None::<&str>)?;
     let open_dash = MenuItem::with_id(app, "open_dashboard", "打开宽屏分析台", true, None::<&str>)?;
-    let pet = MenuItem::with_id(app, "mode_pet", "桌宠形态", true, None::<&str>)?;
+    let pet = MenuItem::with_id(app, "mode_pet", "桌宠 · 全屏舞台", true, None::<&str>)?;
+    let pet_corner = MenuItem::with_id(app, "mode_pet_corner", "桌宠 · 角落小窗", true, None::<&str>)?;
+    let pet_through = MenuItem::with_id(app, "toggle_pet_through", "切换桌宠穿透（Alt+Shift+W）", true, None::<&str>)?;
     let pill = MenuItem::with_id(app, "mode_pill", "胶囊形态", true, None::<&str>)?;
     let dock = MenuItem::with_id(app, "mode_dock", "边缘光刃", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "退出 dounai Powertools", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open_panel, &open_dash, &pet, &pill, &dock, &sep, &quit])?;
+    let menu = Menu::with_items(app, &[&open_panel, &open_dash, &pet, &pet_corner, &pet_through, &pill, &dock, &sep, &quit])?;
 
     let mut builder = TrayIconBuilder::with_id("main")
         .menu(&menu)
@@ -30,6 +32,12 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             }
             "mode_pet" => {
                 let _ = windows::set_mode(app, "pet");
+            }
+            "mode_pet_corner" => {
+                let _ = windows::set_mode(app, "pet_corner");
+            }
+            "toggle_pet_through" => {
+                let _ = crate::desktop::toggle_pet_click_through(app);
             }
             "mode_pill" => {
                 let _ = windows::set_mode(app, "pill");

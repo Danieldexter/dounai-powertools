@@ -2,7 +2,7 @@
 
 export type ThemeName = 'warm' | 'porcelain' | 'obsidian';
 export type PanelTab = 'overview' | 'turns' | 'trends' | 'settings';
-export type WindowMode = 'pet' | 'pill' | 'dock' | 'panel' | 'dashboard';
+export type WindowMode = 'pet' | 'pet_corner' | 'pill' | 'dock' | 'panel' | 'dashboard';
 export type RangeKey = 'today' | '7d' | '30d' | 'all';
 
 export interface ContextWindow {

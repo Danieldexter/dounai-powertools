@@ -247,7 +247,7 @@ export async function setWindowMode(mode: WindowMode): Promise<void> {
   } else {
     // 浏览器演示：面板里点"宽屏分析"可整页预览 Dashboard
     if (mode === 'dashboard') window.location.hash = '#/dashboard';
-    else if (mode === 'pet' || mode === 'pill' || mode === 'dock') window.location.hash = `#/${mode}`;
+    else if (mode === 'pet' || mode === 'pet_corner' || mode === 'pill' || mode === 'dock') window.location.hash = `#/${mode === 'pet_corner' ? 'pet' : mode}`;
     else if (mode === 'panel' && window.location.hash !== '#/panel' && window.location.hash !== '') window.location.hash = '#/panel';
   }
 }

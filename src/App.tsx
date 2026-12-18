@@ -4,13 +4,15 @@ import { DashboardWindow } from './windows/DashboardWindow';
 import { PillWindow } from './windows/PillWindow';
 import { EdgeDockWindow } from './windows/EdgeDockWindow';
 import { PetWindow } from './windows/PetWindow';
+import { PetStageWindow } from './windows/PetStageWindow';
 import { usePowertoolsStore } from './store/usePowertoolsStore';
 
-type Route = 'panel' | 'dashboard' | 'pet' | 'pill' | 'dock';
+type Route = 'panel' | 'dashboard' | 'pet' | 'pet-stage' | 'pill' | 'dock';
 
 function routeOf(): Route {
   const h = window.location.hash.replace(/^#\/?/, '').split('?')[0].toLowerCase();
   if (h === 'dashboard') return 'dashboard';
+  if (h === 'pet-stage') return 'pet-stage';
   if (h === 'pet') return 'pet';
   if (h === 'pill') return 'pill';
   if (h === 'dock') return 'dock';
@@ -46,6 +48,8 @@ export default function App() {
   switch (route) {
     case 'dashboard':
       return <DashboardWindow />;
+    case 'pet-stage':
+      return <PetStageWindow />;
     case 'pet':
       return <PetWindow />;
     case 'pill':
