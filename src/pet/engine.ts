@@ -87,8 +87,8 @@ export class PetEngine {
   vy = 0;
   facing: 1 | -1 = 1;
   action: PetAction = 'idle';
-  until = 2.4;
-  decisionAt = 2.4;
+  until = 1.2;
+  decisionAt = 1.2;
   targetX = 900;
   moveSpeed = 80;
   airborne = false;
@@ -114,6 +114,7 @@ export class PetEngine {
   private pokeTimes: number[] = [];
   private dragSamples: DragSample[] = [];
   private sounds: { kind: PetSound; pan: number; strength: number }[] = [];
+  private decides = 0;
   private lastInput: StageInput = { cursorX: 0, cursorY: 0, mood: 'neutral', shaking: false, roam: true, mode: 'free', perch: null };
 
   constructor(w: number, h: number) {
@@ -280,26 +281,32 @@ export class PetEngine {
 
   private decide(input: StageInput) {
     const r = Math.random();
-    // 豆包工作状态优先：专注干活 / 欢呼点赞 / 托腮思考；告警由 update 顶部单独接管
-    if (input.mood === 'focus' && r < 0.78) return this.start('work', rand(3.2, 6.5));
-    if (input.mood === 'happy' && r < 0.42) {
-      this.cheer();
-      return;
-    }
-    if (input.mood === 'think') return this.start('think', rand(3, 5.5));
-    if (input.mood === 'warn' && r < 0.65) return this.start('think', rand(2.2, 4));
-    if (input.mood === 'sleep' || !input.roam || input.mode === 'quiet') {
+    const early = this.decides < 2;
+    this.decides += 1;
+    // 安静陪伴 / 关闭自动漫步：只坐着发呆、打盹或小憩
+    if (!input.roam || input.mode === 'quiet') {
       if (r < 0.42) return this.start('sit', rand(4, 7));
       if (r < 0.72) return this.start('sleep', rand(8, 16));
       return this.start('idle', rand(2.5, 5));
     }
-    if (r < 0.34) return this.startWalk();
-    if (r < 0.56) return this.startRun();
-    if (r < 0.7) return this.start('sit', rand(3.5, 6.5));
-    if (r < 0.82) return this.start('sleep', rand(7, 14));
-    if (r < 0.91) return this.startJump(true);
-    if (r < 0.96) return this.start('think', rand(2.4, 4.2));
-    return this.start('thumb', rand(1.8, 2.4));
+    // 工作情绪只占一小部分时间，不能永远停在“思考/睡觉”而完全不漫步
+    if (input.mood === 'alert') return this.start('panic', Infinity);
+    if (input.mood === 'focus' && r < 0.24) return this.start('work', rand(3.2, 6.0));
+    if (input.mood === 'happy' && r < 0.18) {
+      this.cheer();
+      return;
+    }
+    if (input.mood === 'think' && r < 0.1) return this.start('think', rand(2.6, 4.2));
+    if (input.mood === 'warn' && r < 0.14) return this.start('think', rand(2.2, 3.8));
+    if (input.mood === 'sleep' && !early && r < 0.06) return this.start('sleep', rand(7, 12));
+    // 自由漫步主导：经常走动/小跑，偶尔坐下、蹦跳、思考或点赞
+    if (r < 0.5) return this.startWalk();
+    if (r < 0.74) return this.startRun();
+    if (r < 0.82) return this.start('sit', rand(3.5, 5.5));
+    if (r < 0.89) return this.startJump(true);
+    if (r < 0.95) return this.start('think', rand(2.2, 3.6));
+    if (r < 0.98) return this.start('thumb', rand(1.8, 2.4));
+    return this.start('idle', rand(1.0, 1.8));
   }
 
   cheer() {
@@ -420,6 +427,11 @@ export class PetEngine {
 
   update(dtRaw: number, input: StageInput) {
     const dt = clamp(dtRaw, 0, 0.05);
+    const prevInput = this.lastInput;
+    const prevCalm = !prevInput.roam || prevInput.mode === 'quiet';
+    const nowCalm = !input.roam || input.mode === 'quiet';
+    const roamActivated = (prevCalm || prevInput.mode !== 'free') && input.roam && input.mode === 'free';
+    const quietActivated = !prevCalm && nowCalm;
     this.lastInput = input;
     this.simTime += dt;
 
@@ -507,6 +519,15 @@ export class PetEngine {
       this.start('idle', rand(0.6, 1.2));
     }
 
+    // 从安静/关闭漫步切回自由漫步：立刻起身走起来，不用等打盹计时结束
+    if (roamActivated && !lock && this.action !== 'panic' && (this.action === 'idle' || this.action === 'sit' || this.action === 'sleep' || this.action === 'think' || this.action === 'work')) {
+      this.startWalk();
+    }
+    // 切到安静陪伴/关闭漫步：正在走动或小跑时立刻停下坐好，不把剩下的路走完
+    if (quietActivated && !lock && (this.action === 'walk' || this.action === 'run')) {
+      this.start('sit', rand(4, 7));
+    }
+
     const now = this.simTime;
     const look = clamp((input.cursorX - this.x) / 240, -1, 1);
     this.bob = 0;
@@ -545,7 +566,7 @@ export class PetEngine {
         }
         if (Math.abs(this.targetX - this.x) < 4) {
           this.x = this.targetX;
-          this.start('idle', rand(1.4, 3.8));
+          this.start('idle', rand(0.6, 1.6));
         }
         break;
       }
@@ -588,7 +609,7 @@ export class PetEngine {
         }
         if (Math.abs(this.vx) < 24 || now >= this.until) {
           this.dust(2, 0.7);
-          this.start('idle', rand(1.1, 2.6));
+          this.start('idle', rand(0.5, 1.2));
         }
         break;
       }
@@ -640,10 +661,7 @@ export class PetEngine {
           this.fxTimer = 0.55;
           this.spawn('sparkle', this.x + 62, this.y - 108, { vx: rand(10, 38), vy: rand(-50, -22), life: 0.5, size: rand(8, 12), color: '#f2b05a' });
         }
-        if (now >= this.until) {
-          if (input.mood === 'focus') this.start('work', rand(2.8, 5.2));
-          else this.decide(input);
-        }
+        if (now >= this.until) this.decide(input);
         break;
       }
       case 'thumb': {
