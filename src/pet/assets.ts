@@ -71,6 +71,7 @@ export const PET_ACTIONS_META: Record<PetAction, { label: string; tip?: string }
 };
 
 export const PET_SIZE = 196;
-export const PET_HIT_R = 66;
-export const PET_HIT_OFFSET_Y = 74;
+/** 命中圆按实际绘制内容取中心（约 localY=100）并覆盖全身，避免点头顶/身体边缘点不到 */
+export const PET_HIT_R = 84;
+export const PET_HIT_OFFSET_Y = 96;
 export const PET_HALF_W = 62;

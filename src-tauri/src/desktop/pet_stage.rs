@@ -12,13 +12,20 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
-#[derive(Default, Clone, Copy)]
+#[derive(Clone, Copy)]
 struct HitState {
     cx: f64,
     cy: f64,
     r: f64,
     dragging: bool,
     manual_through: bool,
+    updated_at: Option<Instant>,
+}
+
+impl Default for HitState {
+    fn default() -> Self {
+        Self { cx: 0.0, cy: 0.0, r: 0.0, dragging: false, manual_through: false, updated_at: None }
+    }
 }
 
 static HIT: OnceLock<Mutex<HitState>> = OnceLock::new();
@@ -34,6 +41,7 @@ pub fn update_hitbox(cx: f64, cy: f64, r: f64, dragging: bool) {
         s.cy = cy;
         s.r = if r.is_finite() && r > 0.0 { r } else { 0.0 };
         s.dragging = dragging;
+        s.updated_at = Some(Instant::now());
     }
 }
 
@@ -208,7 +216,8 @@ mod win {
         )
     }
 
-    /// 前台覆盖率 ≥60% 的截图工具或 ≥96% 的全屏应用 → 桌宠退让。
+    /// 前台是覆盖率 ≥60% 的截图工具，或真正盖满整屏（含任务栏）的全屏应用 → 桌宠退让。
+    /// 普通最大化窗口只铺满工作区、不盖任务栏，不能当成全屏应用，否则桌宠几乎永远点不到。
     pub fn foreground_yields(stage: HWND) -> bool {
         unsafe {
             let fg = GetForegroundWindow();
@@ -223,10 +232,12 @@ mod win {
             if GetWindowRect(fg, &mut rect).is_err() {
                 return false;
             }
+            let sw_i = GetSystemMetrics(SM_CXSCREEN);
+            let sh_i = GetSystemMetrics(SM_CYSCREEN);
             let w = (rect.right - rect.left).max(0) as f64;
             let h = (rect.bottom - rect.top).max(0) as f64;
-            let sw = GetSystemMetrics(SM_CXSCREEN).max(1) as f64;
-            let sh = GetSystemMetrics(SM_CYSCREEN).max(1) as f64;
+            let sw = sw_i.max(1) as f64;
+            let sh = sh_i.max(1) as f64;
             let coverage = (w * h) / (sw * sh);
             let title = window_text(fg).to_lowercase();
             let class_l = class.to_lowercase();
@@ -248,8 +259,9 @@ mod win {
             if capture && coverage >= 0.6 {
                 return true;
             }
-            // 无边框全屏应用 / 全屏游戏 / 全屏视频
-            coverage >= 0.96
+            // 无边框全屏应用 / 全屏游戏 / 全屏视频：四边都覆盖整屏边界（任务栏也被盖住）。
+            // 仅最大化到工作区的窗口底边停在任务栏之上，不算全屏。
+            rect.left <= 0 && rect.top <= 0 && rect.right >= sw_i && rect.bottom >= sh_i
         }
     }
 
@@ -359,22 +371,19 @@ pub fn spawn_monitor(app: AppHandle) {
     #[cfg(target_os = "windows")]
     std::thread::spawn(move || {
         use windows::Win32::Foundation::{HWND, RECT};
-        let mut grant = false;
-        let mut leave_at: Option<Instant> = None;
         let mut yielded_prev = false;
         let mut last_cursor = (i32::MIN, i32::MIN);
         let mut last_emit = Instant::now();
         let mut last_doubao: Option<[i32; 4]> = None;
         let mut last_wa: RECT = RECT::default();
         loop {
-            std::thread::sleep(Duration::from_millis(33));
+            // 60Hz 检查光标，缩短从“移出桌宠”到恢复穿透的延迟，避免吞掉下一个点击
+            std::thread::sleep(Duration::from_millis(16));
             let Some(w) = app.get_webview_window("pet_stage") else { continue };
             let Ok(h) = w.hwnd() else { continue };
             let hwnd = HWND(h.0);
             let visible = unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool() };
             if !visible {
-                grant = false;
-                leave_at = None;
                 yielded_prev = false;
                 continue;
             }
@@ -391,27 +400,18 @@ pub fn spawn_monitor(app: AppHandle) {
                     let dy = cur.y as f64 - st.cy;
                     dx * dx + dy * dy <= st.r * st.r
                 };
-            let want = !manual && !yielded && (inside || st.dragging);
-            if want {
-                grant = true;
-                leave_at = None;
-            } else if grant {
-                let now = Instant::now();
-                match leave_at {
-                    None => leave_at = Some(now),
-                    Some(t) if now.duration_since(t) >= Duration::from_millis(120) => {
-                        grant = false;
-                        leave_at = None;
-                    }
-                    _ => {}
-                }
-            } else {
-                leave_at = None;
-            }
+            // 拖拽 / 右键菜单租约带心跳（前端主循环 ≤300ms 刷新一次）；
+            // 超过 900ms 没刷新（IPC 丢失、窗口卡死、指针抬起漏事件）就自动失效，避免全屏舞台永久挡住点击。
+            let lease_fresh = st
+                .updated_at
+                .map(|t| t.elapsed() < Duration::from_millis(900))
+                .unwrap_or(false);
+            let dragging = st.dragging && lease_fresh;
+            let want = !manual && !yielded && (inside || dragging);
             let ex = win::ex_style(hwnd);
             let top_bit = ex & win::EX_TOPMOST;
             let base = (ex | win::EX_LAYERED | win::EX_NOACTIVATE | win::EX_TOOLWINDOW) & !win::EX_TOPMOST;
-            let want_ex = if grant { base & !win::EX_TRANSPARENT } else { base | win::EX_TRANSPARENT };
+            let want_ex = if want { base & !win::EX_TRANSPARENT } else { base | win::EX_TRANSPARENT };
             if want_ex != (ex & !win::EX_TOPMOST) {
                 // 保留置顶位，只切穿透
                 win::set_ex_style(hwnd, top_bit | want_ex);
@@ -458,7 +458,7 @@ pub fn spawn_monitor(app: AppHandle) {
                     doubao,
                     yielded,
                     manual_through: manual,
-                    granted: grant,
+                    granted: want,
                 };
                 let _ = app.emit("dounai://pet-stage", ev);
             }

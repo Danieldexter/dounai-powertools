@@ -95,6 +95,22 @@ export function PetStageWindow() {
   const lastHitRef = useRef({ cx: -99999, cy: -99999, r: -1, drag: false, t: 0 });
   const lastSizeRef = useRef({ w: window.innerWidth, h: window.innerHeight });
 
+  /** 立即向 Rust 上报命中圆/拖拽租约（含工作区原点偏移；心跳由主循环 ≤300ms 刷新一次） */
+  const pushHitbox = useCallback((dragging: boolean) => {
+    if (!isTauri) return;
+    const hc = engRef.current!.hitCenter();
+    const dpr = window.devicePixelRatio || 1;
+    const ev = stageEvRef.current;
+    const ox = ev?.work_x ?? 0;
+    const oy = ev?.work_y ?? 0;
+    void invoke('pet_stage_hitbox', {
+      cx: ox + hc.x * dpr,
+      cy: oy + hc.y * dpr,
+      r: clickThroughRef.current ? 0 : PET_HIT_R * dpr,
+      dragging,
+    }).catch(() => {});
+  }, []);
+
   moodRef.current = pet.mood;
   shakeRef.current = pet.shaking;
   roamRef.current = petRoam;
@@ -232,9 +248,11 @@ export function PetStageWindow() {
       for (const s of eng.drainSounds()) audioRef.current?.play(s.kind, s.pan, s.strength);
       setFrame(eng.frame());
 
-      // 命中圆上报（物理像素）；菜单展开时复用拖拽租约让整个窗口可点菜单
+      // 命中圆上报（物理屏幕坐标）；菜单展开时复用拖拽租约让整个窗口可点菜单
       const hc = eng.hitCenter();
-      const phys = { cx: hc.x * dpr, cy: hc.y * dpr, r: clickThroughRef.current ? 0 : PET_HIT_R * dpr };
+      const ox = ev?.work_x ?? 0;
+      const oy = ev?.work_y ?? 0;
+      const phys = { cx: ox + hc.x * dpr, cy: oy + hc.y * dpr, r: clickThroughRef.current ? 0 : PET_HIT_R * dpr };
       const dragLease = leaseRef.current || menuRef.current !== null;
       const lh = lastHitRef.current;
       const moved = Math.hypot(phys.cx - lh.cx, phys.cy - lh.cy) > 3;
@@ -249,6 +267,31 @@ export function PetStageWindow() {
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, []);
+
+  // 兜底释放指针租约：指针抬起漏事件 / 窗口失焦 / 隐藏时，绝不让全屏舞台停留在可拦截状态
+  useEffect(() => {
+    const releaseLease = () => {
+      const d = dragRef.current;
+      if (!d && !leaseRef.current) return;
+      dragRef.current = null;
+      leaseRef.current = false;
+      if (d?.dragging) engRef.current?.releaseDrag();
+      pushHitbox(menuRef.current !== null);
+    };
+    const onVis = () => {
+      if (document.hidden) releaseLease();
+    };
+    window.addEventListener('pointerup', releaseLease);
+    window.addEventListener('pointercancel', releaseLease);
+    window.addEventListener('blur', releaseLease);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('pointerup', releaseLease);
+      window.removeEventListener('pointercancel', releaseLease);
+      window.removeEventListener('blur', releaseLease);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [pushHitbox]);
 
   const setModePersist = useCallback(
     (m: StageMode) => {
@@ -273,10 +316,8 @@ export function PetStageWindow() {
   const handleTap = useCallback(
     (region: 'head' | 'belly' | 'body') => {
       const eng = engRef.current!;
-      if (region === 'belly') {
-        eng.poke();
-        return;
-      }
+      // 戳肚皮保留互动动画，但单击仍会继续走「打开面板」逻辑，避免点身体中间像没反应
+      if (region === 'belly') eng.poke();
       const now = performance.now();
       if (now - lastTapRef.current < 300) {
         lastTapRef.current = 0;
@@ -335,6 +376,7 @@ export function PetStageWindow() {
     leaseRef.current = true;
     setMenu(null);
     setShowHint(false);
+    pushHitbox(true);
   };
 
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -366,6 +408,7 @@ export function PetStageWindow() {
     if (!d || e.pointerId !== d.pointerId) return;
     dragRef.current = null;
     leaseRef.current = false;
+    pushHitbox(menuRef.current !== null);
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
