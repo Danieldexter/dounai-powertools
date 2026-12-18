@@ -133,22 +133,18 @@ export function PricingStudio({ snapshot, wide = false }: { snapshot: SnapshotPa
             USD $
           </button>
         </div>
-        <label className="row gap-4 tiny t-muted">
+        <label className="row gap-4 tiny t-muted" title="单价按 CNY 录入，切换 USD 仅影响展示换算">
           1 USD =
           <input className="input input--num input--sm" style={{ width: 56 }} value={fx} onChange={(e) => { setFx(e.target.value); setDirty(true); }} inputMode="decimal" aria-label="汇率" />
           CNY
         </label>
-        <span className="tiny t-muted" style={{ marginLeft: 'auto' }}>
-          单价按 CNY 录入，切换 USD 仅影响展示换算
-        </span>
       </div>
 
       {unpriced.length > 0 && (
         <div className="glass-inset row gap-6" style={{ padding: '6px 8px', marginBottom: 8, borderColor: 'rgb(var(--amber-rgb) / 0.35)' }}>
           <CircleAlert size={13} className="t-amber" style={{ flex: 'none' }} />
           <span className="tiny" style={{ color: 'rgb(var(--secondary-rgb))', lineHeight: 1.45 }}>
-            <b>{unpriced.length}</b> 个模型尚无独立定价（当前按基准价占位估算）：{unpriced.slice(0, 3).map((n) => `「${n}」`).join('')}
-            {unpriced.length > 3 ? ' 等' : ''}。点击对应行的「补录」确认单价。
+            <b>{unpriced.length}</b> 个模型按基准价占位估算，点击「补录」确认单价。
           </span>
         </div>
       )}

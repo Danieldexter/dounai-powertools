@@ -60,7 +60,7 @@ export function ToolHealthCard({ snapshot }: { snapshot: SnapshotPayload }) {
           ))}
         </div>
       )}
-      <div className="tiny t-muted">按工具结果 Token 排序；报错率 = 工具报错次数 / 调用次数，均来自本机轨迹统计。</div>
+      <div className="tiny t-muted">按工具结果 Token 排序 · 本机轨迹统计</div>
     </div>
   );
 }
@@ -101,7 +101,7 @@ export function ZombieSkillCard({ snapshot }: { snapshot: SnapshotPayload }) {
           </div>
         </>
       )}
-      <div className="tiny t-muted">交叉比对系统上下文里的 Skill 文件与工具调用参数；未出现在任何调用里的视为固定底噪。</div>
+      <div className="tiny t-muted">近 30 天已加载但未出现在工具调用中的 Skill</div>
     </div>
   );
 }
@@ -167,7 +167,7 @@ export function ProjectsCard({ snapshot }: { snapshot: SnapshotPayload }) {
           })}
         </div>
       )}
-      <div className="tiny t-muted">按工具参数里的工作区路径把每个会话归入主项目；项目消耗 = 该项目下全部会话消耗之和。</div>
+      <div className="tiny t-muted">按工作区路径归入主项目 · 项目消耗 = 会话消耗之和</div>
     </div>
   );
 }
@@ -213,7 +213,7 @@ export function ProjectsView({ snapshot }: { snapshot: SnapshotPayload }) {
             <span className="chip chip-accent" style={{ height: 20, fontSize: '0.82rem' }}>全部会话</span>
           </div>
           <div className="tiny t-muted" style={{ marginTop: 4 }}>
-            按工作区文件夹归并：每个会话归入工具调用最多的主项目，项目消耗 = 该项目下所有会话消耗之和，跨项目会话不重复计费。
+            每个会话按主项目文件夹归户 · 项目消耗 = 项目下全部会话消耗之和
           </div>
         </div>
         <span className="tiny t-muted" style={{ flex: 'none' }}>最近刷新 {snapshot.generated_at}</span>
@@ -412,7 +412,7 @@ export function ProjectsView({ snapshot }: { snapshot: SnapshotPayload }) {
 
       {rows.length > 0 && (
         <div className="tiny t-muted" style={{ lineHeight: 1.7 }}>
-          统计口径：项目路径从工具参数中的工作区绝对路径提取并归并到顶层项目文件夹；一个会话只归入调用次数最多的主项目（次数相同按路径字典序取第一个），会话费用取该会话完整消耗，因此各项目之和 + 未归类 = 全部会话总消耗。
+          口径：按工具参数中的工作区路径归入主项目；一个会话只计一次，未归类会话单独列出。
         </div>
       )}
     </div>
@@ -685,8 +685,8 @@ export function BattleReportModal({ snapshot, onClose }: { snapshot: SnapshotPay
     }
   };
   return (
-    <div className="chart-modal" role="dialog" aria-modal="true" aria-label="今日豆包工作战报卡" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="glass-card" style={{ width: 'min(860px, 92vw)', maxHeight: '88vh', overflow: 'auto', padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <div className="chart-modal battle-modal" role="dialog" aria-modal="true" aria-label="今日豆包工作战报卡" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="glass-card battle-panel" style={{ width: 'min(860px, 92vw)', maxHeight: '88vh', overflow: 'auto', padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div className="row-between gap-8">
           <div className="row gap-6">
             <Sparkles size={16} className="t-accent" />
@@ -700,14 +700,12 @@ export function BattleReportModal({ snapshot, onClose }: { snapshot: SnapshotPay
         <div style={{ display: 'grid', gridTemplateColumns: '1.15fr 1fr', gap: 14, alignItems: 'stretch' }}>
           {/* 暖瓷毛玻璃预览卡 */}
           <div
+            className="battle-preview"
             style={{
               position: 'relative',
               borderRadius: 22,
               padding: '20px 20px 18px',
               overflow: 'hidden',
-              background: 'linear-gradient(135deg, rgb(var(--surface-rgb) / 0.92), rgb(var(--surface2-rgb) / 0.72))',
-              border: '1px solid rgb(var(--ink-rgb) / 0.08)',
-              boxShadow: 'inset 0 1px 0 rgb(255 255 255 / 0.55), 0 14px 38px rgb(var(--ink-rgb) / 0.1)',
               display: 'flex',
               flexDirection: 'column',
               gap: 12,
@@ -741,12 +739,11 @@ export function BattleReportModal({ snapshot, onClose }: { snapshot: SnapshotPay
             <div className="tiny t-muted" style={{ marginTop: 'auto' }}>数据仅存本机 · 不上传</div>
           </div>
           {/* 操作区 */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
-            <div style={{ fontWeight: 700 }}>收工小结</div>
-            <div className="glass-inset tiny" style={{ padding: '11px 12px', lineHeight: 1.7, whiteSpace: 'pre-wrap' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
+            <div style={{ fontWeight: 700, fontSize: '1rem' }}>收工小结</div>
+            <div className="glass-inset" style={{ padding: '12px 13px', lineHeight: 1.75, whiteSpace: 'pre-wrap', fontSize: '0.94rem' }}>
               {`今天完成 ${st.turns} 轮对话，消耗 ${fmtPoints(st.pts)} 点，缓存帮你省下 ${fmtPoints(st.savedPts)} 点。\n最常工具：${st.topTool} · 主力会话：${st.topSession}\n异常事件 ${st.anomalies} 条。`}
             </div>
-            <div className="tiny t-muted">一键复制或下载 900×1200 暖瓷毛玻璃战报卡 PNG，适合直接发群里收工打卡。</div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 'auto' }}>
               <button type="button" className="btn btn-primary" style={{ justifyContent: 'center', height: 38 }} disabled={busy !== null} onClick={() => void copyCard()}>
                 {copied ? <Check size={14} /> : <Copy size={14} />} {busy === 'copy' ? '生成中…' : copied ? '已复制战报卡' : '复制战报卡'}

@@ -308,21 +308,19 @@ export function Heatmap({
   return (
     <div ref={rootRef} className="heat-wrap" style={{ '--heat-gap': `${gap}px` } as CSSProperties}>
       {/* 月份标签行 */}
-      <div className="heat-grid" style={{ marginBottom: 4 }}>
+      <div className="heat-grid heat-month-row">
         <span />
         {Array.from({ length: 12 }).map((_, c) => (
-          <span key={`m${c}`} style={{ fontSize: 11.5, color: 'rgb(var(--muted-rgb))', whiteSpace: 'nowrap', lineHeight: 1.1, height: 14 }}>
+          <span key={`m${c}`} className="heat-month-label">
             {monthCols.get(c) ?? ''}
           </span>
         ))}
       </div>
-      {/* 7 行 × 12 周格子 */}
+      {/* 7 行 × 12 周格子：随卡片宽度自适应放大 */}
       <div className="heat-grid">
         {Array.from({ length: 7 }).map((_, row) => (
           <Fragment key={row}>
-            <span style={{ fontSize: 11.5, color: 'rgb(var(--muted-rgb))', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1 }}>
-              {weekdayMarks[row] ?? ''}
-            </span>
+            <span className="heat-week-label">{weekdayMarks[row] ?? ''}</span>
             {cols.map((col, c) => {
               const item = col[row];
               if (item.future) return <span key={c} className="heat-cell heat-cell--future" aria-hidden="true" />;
@@ -352,10 +350,10 @@ export function Heatmap({
         ))}
       </div>
       {/* 图例 + 已筛选提示 */}
-      <div className="row-between" style={{ width: '100%', marginTop: 10, gap: 8, flexWrap: 'wrap' }}>
+      <div className="row-between" style={{ width: '100%', marginTop: 12, gap: 8, flexWrap: 'wrap' }}>
         <div>
           {onSelectDay && selectedDay && (
-            <button type="button" className="chip chip-coral" style={{ cursor: 'pointer', border: 'none' }} onClick={() => onSelectDay(null)} title="清除日期筛选">
+            <button type="button" className="chip chip-coral" style={{ cursor: 'pointer', border: 'none', height: 24 }} onClick={() => onSelectDay(null)} title="清除日期筛选">
               已筛选 {selectedDay} · 清除 ✕
             </button>
           )}
@@ -363,7 +361,7 @@ export function Heatmap({
         <div className="row gap-4" style={{ marginLeft: 'auto' }}>
           <span className="tiny t-muted">少</span>
           {HEAT_COLORS.map((c, i) => (
-            <span key={i} style={{ width: 13, height: 13, borderRadius: 3, background: c, border: '1px solid rgb(var(--ink-rgb) / 0.05)', display: 'inline-block' }} />
+            <span key={i} style={{ width: 16, height: 16, borderRadius: 4, background: c, border: '1px solid rgb(var(--ink-rgb) / 0.06)', display: 'inline-block' }} />
           ))}
           <span className="tiny t-muted">多</span>
         </div>
@@ -385,7 +383,6 @@ export function Heatmap({
             Token <b>{compactTok(tipTokens)}</b> · {tipTurns} 轮
           </div>
           <div className="mono t-muted">消耗 {fmtPoints(pointsOf(tipCost, rate))} 点</div>
-          {onSelectDay && <div className="tiny t-muted">点击{selectedDay === tipItem.day ? '取消筛选' : '筛选当日会话'}</div>}
         </div>
       )}
     </div>
@@ -463,13 +460,16 @@ export function TrendCharts({ snapshot }: { snapshot: SnapshotPayload }) {
         </div>
       </div>
 
-      {/* 12 周热力图 */}
-      <div className="glass-card" style={{ padding: '10px 12px 9px' }}>
-        <div className="row-between" style={{ marginBottom: 8 }}>
-          <span style={{ fontWeight: 700, fontSize: '0.92rem' }}>12 周活动热力图</span>
-          <span className="tiny t-muted">每日 Token · 活跃 {trend.totals.active_days} 天</span>
+      {/* 12 周活力图 */}
+      <div className="glass-card" style={{ padding: '12px 14px 10px' }}>
+        <div className="row-between" style={{ marginBottom: 8, gap: 8 }}>
+          <div className="row gap-6">
+            <span style={{ fontWeight: 700, fontSize: '0.98rem' }}>12 周活力图</span>
+            <span className="chip chip-jade" style={{ height: 20, fontSize: '0.78rem' }}>活跃 {trend.totals.active_days} 天</span>
+          </div>
+          <span className="tiny t-muted">{fmtInt(trend.totals.turns)} 轮</span>
         </div>
-        <Heatmap cells={trend.heatmap} gap={3} rate={rate} selectedDay={selectedDay} onSelectDay={setSelectedDay} />
+        <Heatmap cells={trend.heatmap} gap={4} rate={rate} selectedDay={selectedDay} onSelectDay={setSelectedDay} />
       </div>
 
       {/* 会话消耗 Top（支持按热力图所选日期筛选） */}

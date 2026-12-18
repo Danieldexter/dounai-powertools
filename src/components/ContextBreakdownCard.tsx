@@ -75,20 +75,19 @@ export function ContextBreakdownCard({ snapshot }: { snapshot: SnapshotPayload }
 
       <PrismBar segments={cv.segments} total={cv.total} height={10} />
 
-      <div style={{ display: 'grid', gridTemplateColumns: cv.segments.length >= 4 ? 'repeat(4, 1fr)' : `repeat(${cv.segments.length}, 1fr)`, gap: 6, marginTop: 9 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: cv.segments.length >= 4 ? 'repeat(4, minmax(0, 1fr))' : `repeat(${cv.segments.length}, minmax(0, 1fr))`, gap: 8, marginTop: 10 }}>
         {cv.segments.map((seg) => (
-          <div key={seg.key} style={{ minWidth: 0 }}>
-            <div className="row gap-4">
+          <div key={seg.key} style={{ minWidth: 0 }} title={`${seg.name}：${fmtInt(seg.tokens)} tok · 占窗口 ${((seg.tokens / total) * 100).toFixed(1)}%`}>
+            <div className="row gap-5">
               <span className="seg-dot" style={{ background: segColorVar(seg.key) }} />
-              <span className="truncate" style={{ fontSize: '0.76rem', color: 'rgb(var(--muted-rgb))' }}>
+              <span className="truncate" style={{ fontSize: '0.84rem', color: 'rgb(var(--secondary-rgb))' }}>
                 {seg.name}
               </span>
             </div>
-            <div className="mono" style={{ fontSize: '0.88rem', fontWeight: 600, marginTop: 2 }}>
+            <div className="mono" style={{ fontSize: '0.98rem', fontWeight: 700, marginTop: 3 }}>
               {compactTok(seg.tokens)}
-              <span style={{ fontWeight: 400, fontSize: '0.7rem', color: 'rgb(var(--muted-rgb))', marginLeft: 3 }}>tok</span>
+              <span style={{ fontWeight: 500, fontSize: '0.82rem', color: 'rgb(var(--muted-rgb))', marginLeft: 3 }}>tok</span>
             </div>
-            <div style={{ fontSize: '0.7rem', color: 'rgb(var(--muted-rgb))' }}>占窗口 {((seg.tokens / total) * 100).toFixed(1)}%</div>
           </div>
         ))}
       </div>
@@ -138,20 +137,16 @@ export function ContextBreakdownCard({ snapshot }: { snapshot: SnapshotPayload }
               const cl = a.context_limit && a.context_limit > 0 ? a.context_limit : cv.total;
               const cp = a.context_pct ?? (cl > 0 ? (ct / cl) * 100 : 0);
               return (
-                <div key={`${a.session_id}:${a.agent_id}`} style={{ minWidth: 0 }}>
+                <div key={`${a.session_id}:${a.agent_id}`} style={{ minWidth: 0 }} title={`${a.role_hint || a.agent_id} · ${compactTok(ct)} / ${compactTok(cl)} tok${a.model ? ` · ${a.model}` : ''}`}>
                   <div className="row-between gap-6">
-                    <span className="truncate" style={{ fontSize: '0.8rem', fontWeight: 600, minWidth: 0 }} title={a.role_hint || a.agent_id}>
+                    <span className="truncate" style={{ fontSize: '0.86rem', fontWeight: 600, minWidth: 0 }}>
                       {a.role_hint || a.agent_id}
                     </span>
                     <span className="mono tiny" style={{ flex: 'none', fontWeight: 700, color: cp >= 75 ? 'rgb(var(--coral-rgb))' : cp >= 50 ? 'rgb(var(--amber-rgb))' : 'rgb(var(--ink-rgb))' }}>
                       {pct(cp, 1)}
                     </span>
                   </div>
-                  <div className="row-between gap-6" style={{ marginTop: 2 }}>
-                    <span className="mono tiny t-muted truncate">{compactTok(ct)} / {compactTok(cl)}</span>
-                    {a.model && <span className="tiny t-muted truncate" style={{ maxWidth: 120 }}>{a.model}</span>}
-                  </div>
-                  <div className="progress" style={{ height: 4, marginTop: 3 }}>
+                  <div className="progress" style={{ height: 6, marginTop: 5 }}>
                     <i style={{ width: `${Math.max(2, Math.min(100, cp))}%`, background: cp >= 75 ? 'rgb(var(--coral-rgb))' : cp >= 50 ? 'rgb(var(--amber-rgb))' : 'rgb(var(--accent-rgb))' }} />
                   </div>
                 </div>
@@ -161,16 +156,6 @@ export function ContextBreakdownCard({ snapshot }: { snapshot: SnapshotPayload }
           </div>
         </div>
       )}
-
-      <div className="row-between" style={{ marginTop: 9, paddingTop: 7, borderTop: '1px dashed rgb(var(--ink-rgb) / 0.1)' }}>
-        <span className="tiny t-muted mono">
-          {fmtInt(cv.used)} / {fmtInt(cv.total)} tok
-        </span>
-        <span className="row gap-4 tiny" style={{ color: 'rgb(var(--jade-rgb))', fontWeight: 600 }} title="按估算缓存命中率折算的缓存省费比例">
-          <span className="dot dot--running" style={{ width: 6, height: 6, boxShadow: 'none' }} />
-          缓存命中 {cv.cache_hit_pct !== null ? pct(cv.cache_hit_pct, 0) : '—'}
-        </span>
-      </div>
 
       {auditOpen && audit && (
         <div className="pop fade-up" style={{ left: 10, right: 10, top: 42, padding: 11 }}>

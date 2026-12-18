@@ -810,23 +810,39 @@ mark.hl {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 8px 0;
+  gap: 14px;
+  padding: 11px 2px;
   border-bottom: 1px dashed rgb(var(--ink-rgb) / 0.08);
 }
 .set-row:last-child {
   border-bottom: none;
 }
 .set-row .set-label {
-  font-size: 0.86rem;
+  font-size: 0.95rem;
   font-weight: 600;
   color: rgb(var(--ink-rgb));
+  cursor: default;
 }
 .set-row .set-hint {
-  font-size: 0.72rem;
-  color: rgb(var(--muted-rgb));
-  margin-top: 1px;
-  line-height: 1.4;
+  display: none;
+}
+/* 设置页宽屏自适应：卡片按可用宽度自动双列铺满，不再固定窄栏 */
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+.settings-grid > .glass-card {
+  min-width: 0;
+}
+.settings-grid .set-row {
+  padding: 12px 4px;
+}
+@media (max-width: 860px) {
+  .settings-grid {
+    grid-template-columns: 1fr;
+  }
 }
 .set-ctrl {
   flex: none;
@@ -875,34 +891,53 @@ mark.hl {
 
 /* ============ P1 图表：热力图 / 全屏放大检视 / 步级图横向滚动 ============ */
 
-/* 12 周热力图：格宽 clamp(14px, 1.5vw, 22px) 居中，不再被半栏拉伸 */
+/* 12 周活力图：随卡片宽度自适应放大，宽屏不再缩在中间一小团 */
 .heat-wrap {
-  --heat-cell: clamp(14px, 1.5vw, 22px);
-  --heat-gap: 3px;
+  --heat-gap: 4px;
   position: relative;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
   width: 100%;
+  max-width: 600px;
+  margin: 0 auto;
 }
 .heat-grid {
   display: grid;
-  grid-template-columns: 16px repeat(12, var(--heat-cell));
-  grid-auto-rows: var(--heat-cell);
+  grid-template-columns: 22px repeat(12, minmax(0, 1fr));
   column-gap: var(--heat-gap);
   row-gap: var(--heat-gap);
-  width: fit-content;
+  width: 100%;
 }
-.heat-grid:first-child {
-  grid-auto-rows: auto;
+.heat-month-row {
+  margin-bottom: 6px;
+}
+.heat-month-label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: rgb(var(--muted-rgb));
+  white-space: nowrap;
+  line-height: 16px;
+  height: 16px;
+  overflow: visible;
+}
+.heat-week-label {
+  font-size: 0.8rem;
+  color: rgb(var(--muted-rgb));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
 }
 .heat-cell {
   display: block;
-  width: var(--heat-cell);
-  height: var(--heat-cell);
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1 / 1;
+  min-width: 0;
   padding: 0;
-  border-radius: 4px;
-  border: 1px solid rgb(var(--ink-rgb) / 0.05);
+  border-radius: 7px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.06);
   background: rgb(var(--ink-rgb) / 0.055);
   cursor: pointer;
   transition: transform 0.1s ease, box-shadow 0.1s ease, outline-color 0.1s ease;
@@ -925,9 +960,56 @@ mark.hl {
   border-color: transparent;
 }
 .heat-tip {
-  font-size: 0.8rem;
-  padding: 6px 10px;
-  border-radius: 10px;
+  font-size: 0.86rem;
+  padding: 8px 12px;
+  border-radius: 11px;
+}
+
+/* 异常中心：固定高度窗内滑窗，避免整页被几十条异常拉长 */
+.anom-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(540px, 58vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+  scrollbar-gutter: stable;
+}
+.anom-card-btn {
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
+}
+.anom-card-btn:hover {
+  border-color: rgb(var(--ink-rgb) / 0.16);
+}
+.anom-card-btn[data-active="true"] {
+  border-color: rgb(var(--accent-rgb) / 0.5);
+  background: rgb(var(--accent-rgb) / 0.08);
+  box-shadow: 0 0 0 1px rgb(var(--accent-rgb) / 0.16);
+}
+
+/* 战报弹窗：遮罩加模糊 + 面板近乎不透明，禁止背景文字透出重叠 */
+.battle-modal {
+  background: rgb(16 12 8 / 0.58);
+  -webkit-backdrop-filter: blur(18px) saturate(1.08);
+  backdrop-filter: blur(18px) saturate(1.08);
+}
+.battle-modal .glass-card.battle-panel {
+  background: rgb(var(--surface-rgb) / 0.985);
+  border-color: rgb(var(--ink-rgb) / 0.12);
+  -webkit-backdrop-filter: blur(26px) saturate(140%);
+  backdrop-filter: blur(26px) saturate(140%);
+  box-shadow: 0 30px 80px -26px rgb(0 0 0 / 0.58);
+}
+[data-theme="obsidian"] .battle-modal .glass-card.battle-panel {
+  background: rgb(var(--surface-rgb) / 0.985);
+}
+.battle-preview {
+  background: linear-gradient(135deg, rgb(var(--surface-rgb) / 0.99), rgb(var(--card-rgb) / 0.98));
+  border: 1px solid rgb(var(--ink-rgb) / 0.09);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.55), 0 14px 38px rgb(var(--ink-rgb) / 0.1);
 }
 
 /* 柱状图「全屏放大检视」弹层：92vw × 88vh */

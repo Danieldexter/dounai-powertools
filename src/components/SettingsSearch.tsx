@@ -81,19 +81,18 @@ function SetRow({ label, hint, children }: { label: string; hint?: string; child
   return (
     <div className="set-row">
       <div style={{ minWidth: 0 }}>
-        <div className="set-label">{label}</div>
-        {hint && <div className="set-hint">{hint}</div>}
+        <div className="set-label" title={hint}>{label}</div>
       </div>
       <div style={{ flex: 'none' }}>{children}</div>
     </div>
   );
 }
 
-function Section({ title, icon, rows }: { title: string; icon: ReactNode; rows: RowDef[] }) {
+function Section({ title, icon, rows, wide = false }: { title: string; icon: ReactNode; rows: RowDef[]; wide?: boolean }) {
   if (!rows.length) return null;
   return (
-    <div className="glass-card" style={{ padding: '10px 12px' }}>
-      <div className="row gap-6" style={{ marginBottom: 4, fontWeight: 700, fontSize: '0.9rem' }}>
+    <div className="glass-card" style={{ padding: wide ? '13px 16px' : '10px 12px' }}>
+      <div className="row gap-6" style={{ marginBottom: wide ? 5 : 4, fontWeight: 700, fontSize: wide ? '1rem' : '0.92rem' }}>
         <span className="t-accent row" style={{ display: 'inline-flex' }}>{icon}</span>
         {title}
       </div>
@@ -528,7 +527,7 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
           <input
             className="input"
             style={{ paddingLeft: 27, paddingRight: 26, height: 30 }}
-            placeholder="搜索设置项：主题 / 预算 / 缓存 / 价目 / 导出…"
+            placeholder="搜索设置项…"
             value={q}
             onChange={(e) => setQ(e.target.value)}
             aria-label="搜索设置"
@@ -564,19 +563,24 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
       </div>
 
       {showSettings && filtered.length === 0 && !pricingMatch && (
-        <div className="glass-card" style={{ padding: '22px 12px', textAlign: 'center' }}>
-          <div style={{ fontWeight: 600, marginBottom: 4 }}>没有找到匹配「{q}」的设置项</div>
-          <div className="tiny t-muted">试试：主题、预算、缓存、倍率、热键、置顶、导出、价目</div>
+        <div className="glass-card" style={{ padding: '24px 16px', textAlign: 'center' }}>
+          <div style={{ fontWeight: 600 }}>没有找到匹配「{q}」的设置项</div>
         </div>
       )}
 
-      {showSettings && filtered.map((sec) => <Section key={sec.title} title={sec.title} icon={sec.icon} rows={sec.rows} />)}
+      {showSettings && filtered.length > 0 && (
+        wide ? (
+          <div className="settings-grid">
+            {filtered.map((sec) => (
+              <Section key={sec.title} title={sec.title} icon={sec.icon} rows={sec.rows} wide />
+            ))}
+          </div>
+        ) : (
+          filtered.map((sec) => <Section key={sec.title} title={sec.title} icon={sec.icon} rows={sec.rows} />)
+        )
+      )}
 
       {showPricing && <PricingStudio snapshot={snapshot} wide={wide} />}
-
-      <div className="tiny t-muted" style={{ textAlign: 'center', padding: '2px 0 6px' }}>
-        设置保存在本机数据目录 · 不上传云端 · 不接管账号 · 不注入豆包客户端
-      </div>
     </div>
   );
 }

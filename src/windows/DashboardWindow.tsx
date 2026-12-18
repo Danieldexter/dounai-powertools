@@ -619,7 +619,7 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
 
       {/* 近 30 天用量概览（紧凑） + 会话消耗 Top */}
       <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: 12 }}>
-        <div className="glass-card" style={{ padding: '12px 14px 8px' }}>
+        <div className="glass-card" style={{ padding: '12px 14px 8px', display: 'flex', flexDirection: 'column', minWidth: 0 }}>
           <div className="row-between" style={{ marginBottom: 4 }}>
             <div className="row gap-6">
               <ChartColumn size={14} className="t-accent" />
@@ -627,7 +627,9 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
             </div>
             <span className="tiny t-muted">活跃 {trend.totals.active_days} 天 · {fmtInt(trend.totals.turns)} 轮</span>
           </div>
-          <BarChart data={ovBars.data} series={ovBars.series} height={190} formatValue={ovBars.formatValue} unit={ovBars.unit} />
+          <div style={{ position: 'relative', flex: 1, minHeight: 190 }}>
+            <BarChart data={ovBars.data} series={ovBars.series} fill formatValue={ovBars.formatValue} unit={ovBars.unit} />
+          </div>
         </div>
         <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0 }}>
           <div className="row-between" style={{ marginBottom: 6 }}>
@@ -664,10 +666,6 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
             </table>
           )}
         </div>
-      </div>
-
-      <div className="tiny t-muted" style={{ textAlign: 'center' }}>
-        会话目录：<span className="mono">{snapshot.sessions_dir}</span> · 数据仅存本机
       </div>
     </div>
   );
@@ -722,9 +720,8 @@ function SessionsView({ snapshot, selectedId, onCompare }: { snapshot: SnapshotP
           <div className="row gap-6">
             <ListTree size={14} className="t-accent" />
             <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>会话列表</span>
-            <span className="chip" style={{ height: 20, fontSize: '0.78rem' }}>{snapshot.sessions.length} 个</span>
+            <span className="chip" style={{ height: 20, fontSize: '0.78rem', flex: 'none' }}>{snapshot.sessions.length} 个</span>
           </div>
-          <span className="tiny t-muted">点击行切换当前查看会话 · 固定后主面板始终跟随该会话</span>
           {onCompare && (
             <button type="button" className="btn" style={{ height: 28, fontSize: '0.82rem', padding: '0 9px' }} onClick={onCompare} title="并排对比两个会话的成本 / 上下文 / 工具">
               <Swords size={12} /> 双会话对比
@@ -1185,6 +1182,7 @@ function AnomaliesView({ snapshot, selectedId }: { snapshot: SnapshotPayload; se
   const activeId = activeSessionIdOf(snapshot);
   const [audit, setAudit] = useState<ContextAuditReport | null>(snapshot.context_audit);
   const [loading, setLoading] = useState(false);
+  const [kindFilter, setKindFilter] = useState<'all' | 'loop_suspect' | 'tool_error' | 'compact_drop' | 'empty_reply'>('all');
   const sessionId = selectedId ?? activeId;
 
   const loadAudit = (sid: string | null) => {
@@ -1230,6 +1228,13 @@ function AnomaliesView({ snapshot, selectedId }: { snapshot: SnapshotPayload; se
   const errors = anomalies.filter((a) => a.kind === 'tool_error');
   const compacts = anomalies.filter((a) => a.kind === 'compact_drop');
   const empty = anomalies.filter((a) => a.kind === 'empty_reply');
+  const shown = kindFilter === 'all' ? anomalies : anomalies.filter((a) => a.kind === kindFilter);
+  const STAT_CARDS: { key: 'loop_suspect' | 'tool_error' | 'compact_drop' | 'empty_reply'; label: string; count: number; tone: string }[] = [
+    { key: 'loop_suspect', label: '死循环嫌疑', count: loops.length, tone: 'coral' },
+    { key: 'tool_error', label: '工具报错', count: errors.length, tone: 'coral' },
+    { key: 'compact_drop', label: '上下文压缩', count: compacts.length, tone: 'amber' },
+    { key: 'empty_reply', label: '空回复', count: empty.length, tone: 'muted' },
+  ];
   const kindTone: Record<string, string> = {
     loop_suspect: 'coral',
     tool_error: 'coral',
@@ -1245,72 +1250,74 @@ function AnomaliesView({ snapshot, selectedId }: { snapshot: SnapshotPayload; se
       {/* 左：异常中心 */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
         <div className="glass-card" style={{ padding: '13px 14px' }}>
-          <div className="row-between" style={{ marginBottom: 9 }}>
-            <div className="row gap-6">
+          <div className="row-between gap-8" style={{ marginBottom: 10 }}>
+            <div className="row gap-6" style={{ minWidth: 0 }}>
               <ShieldCheck size={14} className="t-accent" />
               <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>异常中心</span>
-              <span className="chip chip-coral" style={{ height: 18, fontSize: '0.86rem' }}>{anomalies.length} 条</span>
+              <span className="chip chip-coral" style={{ height: 20, fontSize: '0.8rem' }}>
+                {kindFilter === 'all' ? `${anomalies.length} 条` : `${shown.length} / ${anomalies.length} 条`}
+              </span>
             </div>
-            <span className="tiny t-muted">本地启发式检测 · 不修改豆包客户端</span>
+            {kindFilter !== 'all' ? (
+              <button type="button" className="btn" style={{ height: 24, fontSize: '0.82rem', padding: '0 8px' }} onClick={() => setKindFilter('all')}>
+                清除筛选
+              </button>
+            ) : (
+              <span className="tiny t-muted" style={{ flex: 'none' }}>点击卡片筛选</span>
+            )}
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8, marginBottom: 10 }}>
-            {[
-              ['死循环嫌疑', loops.length, 'coral'],
-              ['工具报错', errors.length, 'coral'],
-              ['上下文压缩', compacts.length, 'amber'],
-              ['空回复', empty.length, 'muted'],
-            ].map(([label, count, tone]) => (
-              <div key={label as string} className="glass-inset" style={{ padding: '7px 9px' }}>
-                <div className="mono" style={{ fontSize: '1.16rem', fontWeight: 700, color: `rgb(var(--${tone}-rgb))` }}>{count}</div>
-                <div className="tiny t-muted">{label}</div>
-              </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 8, marginBottom: 10 }}>
+            {STAT_CARDS.map((st) => (
+              <button
+                key={st.key}
+                type="button"
+                className="glass-inset anom-card-btn"
+                data-active={kindFilter === st.key}
+                style={{ padding: '8px 10px' }}
+                onClick={() => setKindFilter((prev) => (prev === st.key ? 'all' : st.key))}
+                aria-pressed={kindFilter === st.key}
+                title={`只看${st.label}`}
+              >
+                <div className="mono" style={{ fontSize: '1.2rem', fontWeight: 700, color: `rgb(var(--${st.tone}-rgb))` }}>{st.count}</div>
+                <div className="tiny t-muted">{st.label}</div>
+              </button>
             ))}
           </div>
           {anomalies.length === 0 ? (
             <div className="row gap-6" style={{ padding: '20px 0', justifyContent: 'center', color: 'rgb(var(--jade-rgb))' }}>
               <CircleCheck size={15} /> 当前没有检测到异常事件
             </div>
+          ) : shown.length === 0 ? (
+            <div className="tiny t-muted" style={{ padding: '22px 0', textAlign: 'center' }}>
+              当前筛选下没有事件
+            </div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {anomalies.map((a) => {
+            <div className="anom-scroll">
+              {shown.map((a) => {
                 const tone = kindTone[a.kind] ?? 'amber';
                 return (
-                  <div key={a.id} className="anom-item" data-severity={a.severity} style={{ display: 'block', borderLeft: `3px solid rgb(var(--${tone}-rgb))` }}>
+                  <div
+                    key={a.id}
+                    className="anom-item"
+                    data-severity={a.severity}
+                    style={{ display: 'block', padding: '8px 10px', borderLeft: `3px solid rgb(var(--${tone}-rgb))` }}
+                    title={`${a.summary}\n会话 ${a.session_id} · ${a.agent_id} · ${a.severity === 'alert' ? '告警' : '提醒'}`}
+                  >
                     <div className="row-between gap-8">
-                      <div className="row gap-5" style={{ minWidth: 0, flexWrap: 'wrap' }}>
-                        <span className={`chip chip-${tone === 'muted' ? '' : tone}`} style={{ height: 18, fontSize: '0.66rem' }}>
+                      <div className="row gap-6" style={{ minWidth: 0 }}>
+                        <span className={`chip chip-${tone === 'muted' ? '' : tone}`} style={{ height: 20, fontSize: '0.76rem', flex: 'none' }}>
                           {anomalyLabel(a.kind)}
                         </span>
-                        <span className="chip" style={{ height: 18, fontSize: '0.66rem', padding: '0 5px' }}>#{a.turn_seq}</span>
-                        <span className="truncate" style={{ fontWeight: 600, fontSize: '0.9rem' }} title={a.summary}>{a.summary}</span>
+                        <span className="mono tiny t-muted" style={{ flex: 'none' }}>#{a.turn_seq}</span>
+                        <span className="truncate" style={{ fontWeight: 600, fontSize: '0.92rem' }}>{a.summary}</span>
                       </div>
                       <span className="mono tiny t-muted" style={{ flex: 'none' }}>{fmtDateTime(a.ts)}</span>
-                    </div>
-                    <div className="row gap-5 tiny t-muted" style={{ marginTop: 3 }}>
-                      <span className="mono">{a.session_id}</span>
-                      <span>·</span>
-                      <span className="mono">{a.agent_id}</span>
-                      <span>·</span>
-                      <span>严重度 {a.severity === 'alert' ? '告警' : '提醒'}</span>
                     </div>
                   </div>
                 );
               })}
             </div>
           )}
-        </div>
-
-        <div className="glass-card" style={{ padding: '12px 14px' }}>
-          <div className="row gap-6" style={{ marginBottom: 6 }}>
-            <CircleAlert size={13} className="t-amber" />
-            <span style={{ fontWeight: 700, fontSize: '0.9rem' }}>死循环预警规则（本地启发式）</span>
-          </div>
-          <ul className="tiny t-muted" style={{ margin: 0, paddingLeft: 16, lineHeight: 1.7 }}>
-            <li>同一 agent 连续多轮调用相同工具且参数高度相似 / 反复读取同一文件或路径；</li>
-            <li>连续出现空回复或重复摘要；工具报错后立即重试同一调用；</li>
-            <li>触发后：桌宠进入 alert 情绪发抖 + 顶部珊瑚脉冲 + 边缘光刃变红，主面板概览提示异常；</li>
-            <li>所有判断只基于会话文件与统计规则，不抓包、不注入内存、不接管账号。</li>
-          </ul>
         </div>
       </div>
 
@@ -1320,7 +1327,6 @@ function AnomaliesView({ snapshot, selectedId }: { snapshot: SnapshotPayload; se
           <div className="row gap-6">
             <Stethoscope size={14} className="t-accent" />
             <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>上下文体检</span>
-            <span className="chip" style={{ height: 18, fontSize: '0.86rem' }}>≥75% 自动提示</span>
           </div>
           <button type="button" className="btn" style={{ height: 24, fontSize: '0.84rem', padding: '0 8px' }} onClick={() => loadAudit(sessionId)} disabled={loading}>
             {loading ? <LoaderCircle size={11} className="spin-slow" /> : <RefreshCw size={11} />} 重新体检
@@ -1540,7 +1546,7 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
           </span>
         );
       })}
-      {metric !== 'models' && <span style={{ marginLeft: 'auto' }}>悬停柱子查看明细</span>}
+      {metric !== 'models' && <span style={{ marginLeft: 'auto' }}>柱上悬停看明细</span>}
     </div>
   );
   const totalsRow = (
@@ -1580,15 +1586,18 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
         {totalsRow}
       </div>
 
-      {/* 热力图与压缩事件并排：热力图格宽 clamp(14px,1.5vw,22px) 居中，点击格子筛选当日会话 */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-        <div className="glass-card" style={{ padding: '13px 14px', minWidth: 0 }}>
-          <div className="row-between" style={{ marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
-            <div className="row gap-6">
-              <Layers size={14} className="t-accent" />
-              <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>12 周活动热力图</span>
+      {/* 热力图与压缩事件并排：窗内放大活力图，点击格子筛选当日会话 */}
+      <div style={{ display: 'grid', gridTemplateColumns: '1.25fr 1fr', gap: 12, alignItems: 'start' }}>
+        <div className="glass-card" style={{ padding: '13px 16px 12px', minWidth: 0 }}>
+          <div className="row-between" style={{ marginBottom: 10, gap: 8, flexWrap: 'wrap' }}>
+            <div className="row gap-8">
+              <span className="row gap-6">
+                <Layers size={15} className="t-accent" />
+                <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>12 周活力图</span>
+              </span>
+              <span className="chip chip-jade" style={{ height: 20, fontSize: '0.78rem' }}>活跃 {trend.totals.active_days} 天</span>
             </div>
-            <span className="tiny t-muted">{selectedDay ? '已筛选当日 · 再点格子或清除' : '点击格子筛选当日会话 / 轮次'}</span>
+            <span className="tiny t-muted">{selectedDay ? `已筛选 ${selectedDay}` : `${fmtInt(trend.totals.turns)} 轮`}</span>
           </div>
           <Heatmap cells={trend.heatmap} gap={4} rate={rate} selectedDay={selectedDay} onSelectDay={setSelectedDay} />
           {selectedDay && (
@@ -2283,10 +2292,9 @@ export function DashboardWindow() {
             {dashView === 'anomalies' && <AnomaliesView snapshot={snapshot} selectedId={selectedId} />}
             {dashView === 'trends' && <TrendsView snapshot={snapshot} />}
             {dashView === 'settings' && (
-              <div style={{ maxWidth: 980 }}>
+              <div style={{ width: '100%' }}>
                 <div className="row gap-8" style={{ marginBottom: 10 }}>
                   <h2 style={{ margin: 0, fontSize: '1.22rem', fontWeight: 700, letterSpacing: '-0.01em' }}>价目与设置</h2>
-                  <span className="tiny t-muted">搜索实时过滤所有设置项 · 修改即时生效并保存在本机</span>
                 </div>
                 <SettingsSearch snapshot={snapshot} wide />
               </div>

@@ -1,6 +1,6 @@
 import { AlertTriangle, ArrowDownRight, ChevronRight, Flame, Gauge, Timer, Wrench } from 'lucide-react';
 import type { SnapshotPayload } from '../types';
-import { compactTok, fmtInt, fmtPoints, money, pct, pointsOf } from '../lib/format';
+import { compactTok, fmtPoints, money, pct, pointsOf } from '../lib/format';
 import { Sparkline } from './common';
 import { ContextBreakdownCard } from './ContextBreakdownCard';
 import { SubagentStrip } from './SubagentStrip';
@@ -57,17 +57,14 @@ export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
               {cost.priced ? '估算' : '未定价'}
             </span>
           </div>
-          <div className="row gap-5" style={{ alignItems: 'baseline', flexWrap: 'nowrap', minWidth: 0 }}>
+          <div className="row gap-5" style={{ alignItems: 'baseline', flexWrap: 'nowrap', minWidth: 0 }} title={`今日 ${cost.today_turns} 轮 · 输入 ${compactTok(cost.today_in)} / 输出 ${compactTok(cost.today_out)} tok`}>
             <span className="mono" style={{ fontSize: '1.5rem', fontWeight: 700, letterSpacing: '-0.02em', lineHeight: 1.05, flex: 'none' }}>
               {fmtPoints(todayPts)}
             </span>
             <span className="tiny t-muted" style={{ fontWeight: 600, flex: 'none' }}>点</span>
-            <span className="tiny t-muted truncate" style={{ minWidth: 0 }}>
-              ≈ {money(cost.today_cny, pricing)} · {cost.today_turns} 轮
+            <span className="tiny t-muted" style={{ whiteSpace: 'nowrap', flex: 'none' }}>
+              ≈ {money(cost.today_cny, pricing)}
             </span>
-          </div>
-          <div className="mono tiny t-muted" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {compactTok(cost.today_in)} in · {compactTok(cost.today_out)} out
           </div>
 
           {/* 套餐额度 / 预算进度：上行左标签右百分比加粗 · 中进度条 · 下行余量单行 */}
@@ -104,19 +101,14 @@ export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
           </div>
 
           {/* 缓存省费（窄卡简写为「省费」） */}
-          <div className="glass-inset row-between gap-4" style={{ padding: '4px 7px' }}>
+          <div className="glass-inset row-between gap-4" style={{ padding: '5px 8px', marginTop: 'auto' }}>
             <span className="tiny row gap-3" style={{ color: 'rgb(var(--jade-rgb))', fontWeight: 600, whiteSpace: 'nowrap', flex: 'none' }} title="缓存省费（估算）">
-              <ArrowDownRight size={11} /> 省费
+              <ArrowDownRight size={12} /> 省费
             </span>
-            <span className="mono tiny truncate" style={{ fontWeight: 700, color: 'rgb(var(--jade-rgb))', whiteSpace: 'nowrap', minWidth: 0 }} title={`缓存省费 ≈ ${money(cost.today_saved_cny, pricing)}`}>
+            <span className="mono tiny truncate" style={{ fontWeight: 700, color: 'rgb(var(--jade-rgb))', whiteSpace: 'nowrap', minWidth: 0 }} title={`缓存省费 ≈ ${money(cost.today_saved_cny, pricing)} · 本月累计 ${fmtPoints(monthPts)} 点，本周 ${fmtPoints(weekPts)} 点`}>
               {fmtPoints(pointsOf(cost.today_saved_cny, rate))} 点
               {cacheSavingPct !== null && <span className="t-muted" style={{ fontWeight: 400 }}> · {pct(cacheSavingPct * 100, 0)}</span>}
             </span>
-          </div>
-
-          <div className="row-between tiny t-muted" style={{ marginTop: 'auto', paddingTop: 2, whiteSpace: 'nowrap' }}>
-            <span>本周 {fmtPoints(weekPts)} 点</span>
-            <span>本月 {fmtPoints(monthPts)} 点</span>
           </div>
         </div>
 
@@ -166,9 +158,6 @@ export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
             </div>
             <Sparkline points={speed.sparkline} max={speed.spark_max} height={26} />
           </div>
-          <div className="tiny t-muted truncate" style={{ marginTop: 'auto' }} title={`窗口 ${compactTok(snapshot.context_window?.total_window_size ?? 300000)} · ${snapshot.model ?? '未识别模型'}`}>
-            窗口 {compactTok(snapshot.context_window?.total_window_size ?? 300000)} · {snapshot.model ?? '未识别模型'}
-          </div>
         </div>
       </div>
 
@@ -209,7 +198,6 @@ export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
               <Wrench size={13} className="t-accent" />
               <span style={{ fontWeight: 700, fontSize: '0.92rem' }}>工具调用 Top</span>
             </div>
-            <span className="tiny t-muted">会话内 {session?.tool_stats.reduce((a, b) => a + b.calls, 0) ?? 0} 次</span>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
             {toolStats.map((t, i) => (
@@ -260,10 +248,6 @@ export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
 
       {/* 5h / 周双微环 · 压缩次数（单行轻胶囊，可展开） */}
       <BudgetGuard snapshot={snapshot} />
-
-      <div className="tiny t-muted" style={{ textAlign: 'center', paddingTop: 1 }}>
-        上下文上限 {fmtInt(settings.context_limit)} tok · 全部为本地估算，非官方账单
-      </div>
     </div>
   );
 }
