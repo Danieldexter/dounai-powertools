@@ -268,6 +268,15 @@ export function PetStageWindow() {
     return () => cancelAnimationFrame(raf);
   }, []);
 
+  // 舞台重新可见时立刻起步，避免切回来第一眼停在原地
+  useEffect(() => {
+    const onVis = () => {
+      if (!document.hidden && modeRef.current === 'free' && roamRef.current) engRef.current?.kickRoam();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
+
   // 兜底释放指针租约：指针抬起漏事件 / 窗口失焦 / 隐藏时，绝不让全屏舞台停留在可拦截状态
   useEffect(() => {
     const releaseLease = () => {
@@ -302,7 +311,11 @@ export function PetStageWindow() {
       } catch {
         /* ignore */
       }
-      if (m === 'free' && !roamRef.current) void updateSettings({ pet_roam: true });
+      if (m === 'free') {
+        if (!roamRef.current) void updateSettings({ pet_roam: true });
+        // 即便是从「自由漫步」再次点选，也立刻起步，避免停在原地像没反应
+        engRef.current?.kickRoam();
+      }
       if (m === 'perch' && !roamRef.current) void updateSettings({ pet_roam: true });
     },
     [updateSettings],

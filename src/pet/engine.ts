@@ -115,6 +115,8 @@ export class PetEngine {
   private dragSamples: DragSample[] = [];
   private sounds: { kind: PetSound; pan: number; strength: number }[] = [];
   private decides = 0;
+  /** 自由漫步时原地不动的累计时长，用作防卡死看门狗 */
+  private roamStill = 0;
   private lastInput: StageInput = { cursorX: 0, cursorY: 0, mood: 'neutral', shaking: false, roam: true, mode: 'free', perch: null };
 
   constructor(w: number, h: number) {
@@ -299,14 +301,23 @@ export class PetEngine {
     if (input.mood === 'think' && r < 0.1) return this.start('think', rand(2.6, 4.2));
     if (input.mood === 'warn' && r < 0.14) return this.start('think', rand(2.2, 3.8));
     if (input.mood === 'sleep' && !early && r < 0.06) return this.start('sleep', rand(7, 12));
-    // 自由漫步主导：经常走动/小跑，偶尔坐下、蹦跳、思考或点赞
-    if (r < 0.5) return this.startWalk();
-    if (r < 0.74) return this.startRun();
-    if (r < 0.82) return this.start('sit', rand(3.5, 5.5));
-    if (r < 0.89) return this.startJump(true);
-    if (r < 0.95) return this.start('think', rand(2.2, 3.6));
-    if (r < 0.98) return this.start('thumb', rand(1.8, 2.4));
-    return this.start('idle', rand(1.0, 1.8));
+    // 自由漫步主导：大部分时间都在走动/小跑，静止动作更短更少
+    if (r < 0.52) return this.startWalk();
+    if (r < 0.8) return this.startRun();
+    if (r < 0.86) return this.start('sit', rand(2.4, 4.0));
+    if (r < 0.91) return this.startJump(true);
+    if (r < 0.96) return this.start('think', rand(1.8, 2.8));
+    if (r < 0.985) return this.start('thumb', rand(1.6, 2.2));
+    return this.start('idle', rand(0.8, 1.4));
+  }
+
+  /** 切到自由漫步 / 重新显示舞台时立刻起步（漫步或小跑），不用等当前坐着/发呆计时结束 */
+  kickRoam() {
+    if (this.dragging || this.airborne) return;
+    if (this.action === 'panic' || this.action === 'blush' || this.action === 'pout' || this.action === 'dizzy' || this.action === 'wake' || this.action === 'skid' || this.action === 'drag') return;
+    this.roamStill = 0;
+    if (Math.random() < 0.6) this.startWalk();
+    else this.startRun();
   }
 
   cheer() {
@@ -526,6 +537,32 @@ export class PetEngine {
     // 切到安静陪伴/关闭漫步：正在走动或小跑时立刻停下坐好，不把剩下的路走完
     if (quietActivated && !lock && (this.action === 'walk' || this.action === 'run')) {
       this.start('sit', rand(4, 7));
+    }
+
+    // 防卡死看门狗：自由漫步模式下原地停留超时就强制起步，避免看起来像静止不动
+    const roamLocked =
+      this.action === 'panic' ||
+      this.action === 'blush' ||
+      this.action === 'pout' ||
+      this.action === 'dizzy' ||
+      this.action === 'wake' ||
+      this.action === 'skid' ||
+      this.action === 'jump' ||
+      this.action === 'drag';
+    if (input.roam && input.mode === 'free' && !roamLocked) {
+      if (this.action === 'walk' || this.action === 'run') {
+        this.roamStill = 0;
+      } else {
+        this.roamStill += dt;
+        const cap = this.action === 'sleep' ? 4.2 : this.action === 'work' ? 3.6 : 2.6;
+        if (this.roamStill >= cap) {
+          this.roamStill = 0;
+          if (Math.random() < 0.65) this.startWalk();
+          else this.startRun();
+        }
+      }
+    } else {
+      this.roamStill = 0;
     }
 
     const now = this.simTime;
