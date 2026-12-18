@@ -428,9 +428,6 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
               <Layers size={14} className="t-accent" />
               <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>每步模型输出 / 工具结果</span>
             </div>
-            <span className="tiny t-muted">
-              助手输出 {compactTok(agent?.model_out_tokens ?? 0)} tok · 工具调用 {agent?.tool_calls ?? 0} 次
-            </span>
           </div>
           {agent && agent.steps.length > 0 ? (
             <StepChart

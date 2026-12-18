@@ -293,7 +293,10 @@ export function StepChart({
   const [hover, setHover] = useState<number | null>(null);
   const [tipLeft, setTipLeft] = useState(0);
   const [zoom, setZoom] = useState(1);
+  const [atLatest, setAtLatest] = useState(true);
+  const followRef = useRef(true);
 
+  const WINDOW_STEPS = 30;
   const containerW = Math.max(100, size.w);
   const n = steps.length;
   const padL = 60;
@@ -301,11 +304,12 @@ export function StepChart({
   const padT = 20;
   const padB = 30;
   const innerH = Math.max(10, height - padT - padB);
-  const scrollable = n > 60;
-  // 步数 >60 时：每步至少 18px × 缩放倍数，超出视口即横向滚动（89 步时约 1600px，宽屏也会出现滚动）
-  const canvasW = scrollable ? Math.max(containerW, Math.round(padL + padR + n * 18 * zoom)) : containerW;
-  const innerW = Math.max(10, canvasW - padL - padR);
-  const slot = innerW / Math.max(1, n);
+  const plotW = Math.max(40, containerW - padL);
+  // 默认视口恰好容纳最近 30 步；步数更多时横向滚动，初始定位到最右端最新一步
+  const baseSlot = (plotW - padR) / Math.max(1, Math.min(n, WINDOW_STEPS));
+  const slot = Math.max(2, baseSlot * zoom);
+  const scrollContentW = Math.max(plotW, Math.ceil(padR + slot * n));
+  const scrollable = scrollContentW > plotW + 1;
   const barW = Math.max(3, Math.min(slot * 0.66, 26));
 
   const rawMax = Math.max(
@@ -323,22 +327,40 @@ export function StepChart({
   // 选中步校验：步数变化/切换会话后若该步不存在则不显示选中状态
   const selStep = selectedStep !== null && steps.some((s) => s.step === selectedStep) ? selectedStep : null;
 
-  // 数据源变化（含同为 60+ 步的新会话）时清空 hover 并重置缩放；用首尾签名避免后台刷新把用户缩放重置
+  const scrollToLatest = useCallback((behavior: ScrollBehavior = 'auto') => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTo({ left: Math.max(0, el.scrollWidth - el.clientWidth), behavior });
+  }, []);
+
+  // 切换会话时清空 hover、重置缩放，并回到最新 30 步
+  const sessionKey = n > 0 ? `${steps[0].step}|${steps[0].assistant_tokens}|${steps[0].tool_tokens}|${steps[0].cum}` : '';
   const stepSig = n > 0 ? `${n}|${steps[0].step}|${steps[0].cum}|${steps[n - 1].step}|${steps[n - 1].cum}` : '';
   useEffect(() => {
     setHover(null);
     setTipLeft(0);
     setZoom(1);
-  }, [stepSig]);
+    followRef.current = true;
+    setAtLatest(true);
+    const id = requestAnimationFrame(() => scrollToLatest('auto'));
+    return () => cancelAnimationFrame(id);
+  }, [sessionKey, scrollToLatest]);
+  // 新步骤到达 / 容器或缩放变化时，若用户停留在最新位置则自动推进到最右端；往回滚动查看历史时不打断
+  useEffect(() => {
+    if (!followRef.current) return;
+    const id = requestAnimationFrame(() => scrollToLatest('auto'));
+    return () => cancelAnimationFrame(id);
+  }, [stepSig, containerW, zoom, scrollToLatest]);
   useEffect(() => {
     if (hover !== null && hover >= n) setHover(null);
   }, [n, hover]);
 
-  const maxLabels = Math.max(2, Math.floor(innerW / 44));
-  const every = Math.max(1, Math.ceil(n / maxLabels));
+  // 横向滚动时只保留约 5~6 个 X 轴刻度，避免小字拥挤
+  const visibleCols = n > WINDOW_STEPS ? WINDOW_STEPS / zoom : Math.max(1, n);
+  const every = Math.max(1, Math.ceil(visibleCols / 5));
   const labelIdx = steps
     .map((_, i) => i)
-    .filter((i) => i === 0 || i === n - 1 || (i % every === 0 && n - 1 - i >= Math.ceil(every / 2)));
+    .filter((i) => i === n - 1 || (i % every === 0 && n - 1 - i >= Math.ceil(every * 0.65)));
 
   const hd = hover !== null && hover >= 0 && hover < n ? steps[hover] : null;
   const ready = containerW > 60 && n > 0;
@@ -353,10 +375,19 @@ export function StepChart({
     if (!onSelect) return;
     onSelect(steps[i].step);
     if (scrollable && scrollRef.current) {
-      const cx = padL + slot * (i + 0.5);
+      const cx = slot * (i + 0.5);
       const viewW = scrollRef.current.clientWidth;
       scrollRef.current.scrollTo({ left: Math.max(0, cx - viewW / 2), behavior: 'smooth' });
     }
+  };
+  const onScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    const nearRight = el.scrollWidth - el.clientWidth - el.scrollLeft <= 10;
+    if (nearRight !== followRef.current) followRef.current = nearRight;
+    if (nearRight !== atLatest) setAtLatest(nearRight);
+    if (hover === null || hover >= n) return;
+    const cx = padL + slot * (hover + 0.5) - el.scrollLeft;
+    setTipLeft(clampNum(cx, tipHalf, Math.max(tipHalf, containerW - tipHalf)));
   };
 
   return (
@@ -366,101 +397,130 @@ export function StepChart({
           该会话暂无逐步 Token 数据（仅活跃会话可解析 trajectory）
         </div>
       ) : (
-        <div
-          ref={scrollRef}
-          className="step-scroll"
-          style={{ maxWidth: '100%', overflowX: scrollable ? 'auto' : 'hidden', overflowY: 'hidden' }}
-          onScroll={(e) => {
-            // 横向滚动时把浮标重新对齐到当前悬停柱的可见位置
-            if (hover === null || hover >= n) return;
-            const cx = padL + slot * (hover + 0.5) - e.currentTarget.scrollLeft;
-            setTipLeft(clampNum(cx, tipHalf, Math.max(tipHalf, containerW - tipHalf)));
-          }}
-        >
+        <div style={{ display: 'flex', maxWidth: '100%' }}>
+          {/* 固定 Y 轴：不随横向滚动移出视口 */}
           {ready && (
-            <svg
-              width={canvasW}
-              height={height}
-              viewBox={`0 0 ${canvasW} ${height}`}
-              style={{ display: 'block', overflow: 'visible' }}
-              role="img"
-              aria-label="每步模型输出与工具结果堆叠图"
-            >
-              {/* 网格 + Y 轴刻度 */}
+            <svg width={padL} height={height} style={{ flex: 'none', display: 'block' }} aria-hidden="true">
               {ticks.map((tv, i) => {
                 const y = padT + innerH - (tv / max) * innerH;
                 return (
-                  <g key={i}>
-                    <line x1={padL} x2={canvasW - padR} y1={y} y2={y} stroke="rgb(var(--ink-rgb) / 0.08)" strokeWidth="1" strokeDasharray={i === 0 ? undefined : '2 3'} />
-                    <text x={padL - 8} y={y + 4} textAnchor="end" fontSize="12" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
-                      {compactTok(tv)}
-                    </text>
-                  </g>
-                );
-              })}
-              {steps.map((s, i) => {
-                const x = padL + slot * i + (slot - barW) / 2;
-                const total = s.assistant_tokens + s.tool_tokens;
-                const hA = (s.assistant_tokens / max) * innerH;
-                const hT = (s.tool_tokens / max) * innerH;
-                const yA = padT + innerH - hA;
-                const yT = yA - hT;
-                const dim = hover !== null && hover !== i;
-                const selected = selStep === s.step;
-                const outlier = outliers.has(s.step);
-                const cx = x + barW / 2;
-                const topY = padT + innerH - (total / max) * innerH;
-                return (
-                  <g key={`${s.step}-${i}`} opacity={dim && !selected ? 0.45 : 1} style={{ transition: 'opacity .12s' }}>
-                    <rect x={x} y={yA} width={barW} height={Math.max(0.5, hA)} rx={Math.min(2, barW / 2)} fill="rgb(var(--accent-rgb) / 0.86)" />
-                    {hT > 0.3 && <rect x={x} y={yT} width={barW} height={Math.max(0.5, hT)} rx={Math.min(2, barW / 2)} fill="var(--seg-skills)" />}
-                    {/* 选中高亮框 */}
-                    {selected && (
-                      <rect
-                        x={x - 2.5}
-                        y={Math.max(padT, Math.min(yA, yT) - 2.5)}
-                        width={barW + 5}
-                        height={Math.min(innerH + 4, Math.max(6, hA + hT + 5))}
-                        rx={4}
-                        fill="rgb(var(--accent-rgb) / 0.1)"
-                        stroke="rgb(var(--accent-rgb))"
-                        strokeWidth="1.8"
-                        pointerEvents="none"
-                      />
-                    )}
-                    {/* 工具输出异常高标记（琥珀色小三角） */}
-                    {outlier && (
-                      <g pointerEvents="none">
-                        <path
-                          d={`M${cx},${Math.max(padT + 4, topY - 11)} L${cx - 4.2},${Math.max(padT + 4, topY - 11) + 7} L${cx + 4.2},${Math.max(padT + 4, topY - 11) + 7} Z`}
-                          fill="rgb(var(--amber-rgb))"
-                        />
-                      </g>
-                    )}
-                    {/* 命中区 */}
-                    <rect
-                      x={padL + slot * i}
-                      y={padT}
-                      width={slot}
-                      height={innerH}
-                      fill="transparent"
-                      onMouseEnter={(e) => handleEnter(i, e)}
-                      onMouseMove={(e) => handleEnter(i, e)}
-                      onMouseLeave={() => setHover((h) => (h === i ? null : h))}
-                      onClick={() => handleClick(i)}
-                      style={{ cursor: onSelect ? 'pointer' : 'crosshair' }}
-                    />
-                    {labelIdx.includes(i) && (
-                      <text x={padL + slot * i + slot / 2} y={height - 8} textAnchor="middle" fontSize="12" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
-                        {s.step}
-                      </text>
-                    )}
-                  </g>
+                  <text key={i} x={padL - 8} y={y + 4} textAnchor="end" fontSize="12" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
+                    {compactTok(tv)}
+                  </text>
                 );
               })}
             </svg>
           )}
+          <div
+            ref={scrollRef}
+            className="step-scroll"
+            style={{ flex: 1, minWidth: 0, maxWidth: '100%', overflowX: scrollable ? 'auto' : 'hidden', overflowY: 'hidden' }}
+            onScroll={onScroll}
+          >
+            {ready && (
+              <svg
+                width={scrollContentW}
+                height={height}
+                viewBox={`0 0 ${scrollContentW} ${height}`}
+                style={{ display: 'block', overflow: 'visible' }}
+                role="img"
+                aria-label="每步模型输出与工具结果堆叠图"
+              >
+                {/* 网格线 */}
+                {ticks.map((tv, i) => {
+                  const y = padT + innerH - (tv / max) * innerH;
+                  return (
+                    <line
+                      key={i}
+                      x1={0}
+                      x2={scrollContentW - padR}
+                      y1={y}
+                      y2={y}
+                      stroke="rgb(var(--ink-rgb) / 0.08)"
+                      strokeWidth="1"
+                      strokeDasharray={i === 0 ? undefined : '2 3'}
+                    />
+                  );
+                })}
+                {steps.map((s, i) => {
+                  const x = slot * i + (slot - barW) / 2;
+                  const total = s.assistant_tokens + s.tool_tokens;
+                  const hA = (s.assistant_tokens / max) * innerH;
+                  const hT = (s.tool_tokens / max) * innerH;
+                  const yA = padT + innerH - hA;
+                  const yT = yA - hT;
+                  const dim = hover !== null && hover !== i;
+                  const selected = selStep === s.step;
+                  const outlier = outliers.has(s.step);
+                  const cx = x + barW / 2;
+                  const topY = padT + innerH - (total / max) * innerH;
+                  return (
+                    <g key={`${s.step}-${i}`} opacity={dim && !selected ? 0.45 : 1} style={{ transition: 'opacity .12s' }}>
+                      <rect x={x} y={yA} width={barW} height={Math.max(0.5, hA)} rx={Math.min(2, barW / 2)} fill="rgb(var(--accent-rgb) / 0.86)" />
+                      {hT > 0.3 && <rect x={x} y={yT} width={barW} height={Math.max(0.5, hT)} rx={Math.min(2, barW / 2)} fill="var(--seg-skills)" />}
+                      {/* 选中高亮框 */}
+                      {selected && (
+                        <rect
+                          x={x - 2.5}
+                          y={Math.max(padT, Math.min(yA, yT) - 2.5)}
+                          width={barW + 5}
+                          height={Math.min(innerH + 4, Math.max(6, hA + hT + 5))}
+                          rx={4}
+                          fill="rgb(var(--accent-rgb) / 0.1)"
+                          stroke="rgb(var(--accent-rgb))"
+                          strokeWidth="1.8"
+                          pointerEvents="none"
+                        />
+                      )}
+                      {/* 工具输出异常高标记（琥珀色小三角） */}
+                      {outlier && (
+                        <g pointerEvents="none">
+                          <path
+                            d={`M${cx},${Math.max(padT + 4, topY - 11)} L${cx - 4.2},${Math.max(padT + 4, topY - 11) + 7} L${cx + 4.2},${Math.max(padT + 4, topY - 11) + 7} Z`}
+                            fill="rgb(var(--amber-rgb))"
+                          />
+                        </g>
+                      )}
+                      {/* 命中区 */}
+                      <rect
+                        x={slot * i}
+                        y={padT}
+                        width={slot}
+                        height={innerH}
+                        fill="transparent"
+                        onMouseEnter={(e) => handleEnter(i, e)}
+                        onMouseMove={(e) => handleEnter(i, e)}
+                        onMouseLeave={() => setHover((h) => (h === i ? null : h))}
+                        onClick={() => handleClick(i)}
+                        style={{ cursor: onSelect ? 'pointer' : 'crosshair' }}
+                      />
+                      {labelIdx.includes(i) && (
+                        <text x={slot * i + slot / 2} y={height - 8} textAnchor="middle" fontSize="12" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
+                          {s.step}
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
+              </svg>
+            )}
+          </div>
         </div>
+      )}
+
+      {ready && scrollable && !atLatest && (
+        <button
+          type="button"
+          className="chip"
+          onClick={() => {
+            followRef.current = true;
+            setAtLatest(true);
+            scrollToLatest('smooth');
+          }}
+          style={{ position: 'absolute', right: 10, top: 0, zIndex: 6, cursor: 'pointer', fontWeight: 700, fontSize: '0.84rem' }}
+        >
+          回到最新 ↓
+        </button>
       )}
 
       {ready && hd && (
@@ -477,7 +537,6 @@ export function StepChart({
           </div>
           <div className="mono t-muted">累计 {compactTok(hd.cum)}</div>
           {outliers.has(hd.step) && <div className="tiny" style={{ color: 'rgb(var(--amber-rgb))', fontWeight: 600 }}>▲ 工具输出异常偏高</div>}
-          {onSelect && <div className="tiny t-muted">点击{selStep === hd.step ? '取消高亮' : '高亮审计行'}</div>}
         </div>
       )}
 
@@ -510,9 +569,6 @@ export function StepChart({
               >
                 −
               </button>
-              <span className="mono" style={{ minWidth: 38, textAlign: 'center' }}>
-                {Math.round(zoom * 100)}%
-              </span>
               <button
                 type="button"
                 className="icon-btn icon-btn--sm"
@@ -526,11 +582,10 @@ export function StepChart({
               >
                 ＋
               </button>
-              <span>横向滚动</span>
             </span>
           )}
           <span className="mono" style={{ marginLeft: 'auto' }}>
-            {selStep !== null ? `已选第 ${selStep} 步 · 共 ${n} 步` : `共 ${n} 步${scrollable ? ' · 点击柱子联动审计行' : ''}`}
+            {n > WINDOW_STEPS && atLatest ? `最近 ${WINDOW_STEPS} 步 / 共 ${n} 步` : `共 ${n} 步`}
           </span>
         </div>
       )}
