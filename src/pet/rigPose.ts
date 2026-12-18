@@ -49,6 +49,8 @@ export function moodForAction(action: PetAction, base: PetMood): PetMood {
       return 'question';
     case 'panic':
       return 'alert';
+    case 'shy':
+      return 'shy';
     case 'skid':
       return base === 'alert' ? 'alert' : 'focus';
     case 'run':
@@ -213,6 +215,18 @@ export function computeRigPose(frame: PetFrame, baseMood: PetMood, eyes: PetEyes
       gazeY = 1.6;
       break;
     }
+    case 'shy': {
+      // 被批评后不好意思：比摸头害羞更躲闪，脑袋微低、小手往内缩、眼神垂下
+      const k = sn(t * 4.6);
+      armL = -17 + k * 2.4;
+      armR = 17 + k * 2.4;
+      headRot = sn(t * 4.2) * 3.4;
+      headY = 1.7;
+      rootSY = 0.994 + k * 0.004;
+      gazeX = sn(t * 2.8) * 0.7;
+      gazeY = 2.1;
+      break;
+    }
     case 'pout': {
       // 气鼓鼓：叉腰鼓脸快速摇头
       const k = sn(t * 9);
@@ -314,7 +328,7 @@ export class PetRigDriver {
       this.blinkAt = -1;
       return 'closed';
     }
-    if (action === 'blush') {
+    if (action === 'blush' || action === 'shy') {
       this.blinkAt = -1;
       return 'half';
     }

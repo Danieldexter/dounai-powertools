@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """从 3D 盲盒静态贴图 idle.png 切件，生成 2.5D 贴图骨架动图 pet_rig.svg。
 
-思路：保留 3D 渲染质感（切件全部来自 idle.png 原图 + 局部 inpaint 补齐被遮挡区），
-拆成 腿×2 / 臂×2 / 躯干 / 头部底板 / 眼×2 / 眉×2 / 眼睑皮肤补片，全部 base64 内嵌进 SVG；
+思路：保留 3D 渲染质感——躯干与腿取自同坐标的无臂底图 armless.png（干净无残影），
+手臂、头部与五官切件取自 idle.png 原图；拆成 腿×2 / 臂×2 / 躯干 / 头部底板 / 眼×2 / 眉×2 / 眼睑皮肤补片，全部 base64 内嵌进 SVG；
 嘴型、半闭/闭眼眼睑、睫毛、情绪标点用矢量叠加。运行时前端只改 CSS 变量与 data-mood / data-eyes：
   --arm-l/--arm-r/--leg-l/--leg-r/--head-x/--head-y/--head-rot/
   --root-x/--root-y/--root-sx/--root-sy/--root-rot/--gaze-x/--gaze-y
@@ -21,7 +21,8 @@ import numpy as np
 from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SRC = os.path.normpath(os.path.join(HERE, "..", "3d", "idle.png"))
+SRC = os.path.normpath(os.path.join(HERE, "..", "2d5", "source", "idle.png"))
+SRC_ARMLESS = os.path.normpath(os.path.join(HERE, "..", "2d5", "source", "armless.png"))
 OUT = os.path.join(HERE, "pet_rig.svg")
 
 # 贴图缩放系数：512 坐标系下角色高约 436，舞台上约 208px（≈0.47x），
@@ -186,56 +187,40 @@ def build_parts():
     # 两侧最高 310。头部与手臂共用这条线做上下分界，切边整片落在肩膀同色区里。
     hb_curve = np.clip(np.take(yb, np.clip(xx, 0, W - 1)) + 3.0, 298.0, 310.0)
 
-    # 躯干：褶皱线之间；顶边压在头下，底边统一到 y=447，裆部缺口由源图 alpha 自动留出
-    # （不再手挖 V 形缺口——那会在两腿之间留下一道水平台阶）
-    torso_bot = np.full((H, W), float(TORSO_BOT), np.float32)
-    body_rows = (yy >= TORSO_TOP) & (yy <= torso_bot) & (xx >= cl) & (xx <= cr)
+    # ---------------- 身体切件：无臂干净躯干/腿（armless.png）+ 原图手臂 ----------------
+    # armless.png 是同一角色、同一 512×512 坐标下去掉手臂的干净底图：
+    # 躯干和腿直接取它的原像素，不再从有手臂的合成图里硬抠/补色，彻底消除臂影、切缝与补丁；
+    # 手臂仍取 idle.png 原图（保持原来的手型与粗细），叠一层以肩关节为圆心的羽化圆形肩帽，
+    # 旋转时圆心不动、边缘渐变融进躯干，不会出现四只手、吞手臂或露白缝。
+    arm_im = np.array(Image.open(SRC_ARMLESS).convert("RGBA")).astype(np.float32)
+    n_rgb = arm_im[:, :, :3]
+    n_al = arm_im[:, :, 3] / 255.0
 
-    # 手臂足迹：褶皱线两侧各 10px 的一条窄带。手臂抬起后这里就是身体侧面的宽度，
-    # 铺太宽会在腋下垂出一片平板「翅膀」，铺太窄又会露出源图的袖子残影。
-    fp_l = (yy >= TORSO_TOP) & (yy <= ARM_BOT) & (xx < cl + 10) & (xx >= cl - 10)
-    fp_r = (yy >= TORSO_TOP) & (yy <= ARM_BOT) & (xx > cr - 10) & (xx <= cr + 10)
-    # 手臂不吃头发像素：发梢外侧那点尖角一旦跟着手臂转出去就是一块漂浮碎块
-    hair_pad = cv2.dilate(hair_cc.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
-    # 手臂压在头部之上（举起时不会被头发盖成一细条），所以手臂顶端必须严格停在头底板下沿
-    # 之下：切边落在肩膀的同色区里，既不会在静置时压到发丝，抬手时也不会露硬边。
-    m_arm_l = (yy >= hb_curve + 5) & (yy <= ARM_BOT) & (xx < cl + 2) & (~hair_pad)
-    m_arm_r = (yy >= hb_curve + 5) & (yy <= ARM_BOT) & (xx > cr - 2) & (~hair_pad)
-    top_ramp = 1.0     # 手臂顶端不贴头部下沿，中间留 5px 由躯干铺满，避免两块硬边直接对撞成缝
-    # 手臂只取褶皱线「外侧」那一条真正的胳膊（不再往身体里多切 10px）：
-    # 多切的那部分绕着肩轴一转，就会在腋下甩出一片三角翅膀。
-
-    m_torso = body_rows | fp_l | fp_r
-
-    def side_fill(rgb_arr, samp_sel, fill_sel, edge, sgn, sigma=4.0):
-        """把身体内侧的干净黄色按行「铺」到手臂足迹区，并朝褶皱线方向渐隐：
-        靠近褶皱线处保留源图原有的暗部（自然的腋下阴影），往外过渡到平滑的身体侧面。
-        按行取均值而不是逐列取最近样本，避免出现竖条状色痕。"""
-        out = rgb_arr.copy()
-        for y in range(TORSO_TOP, ARM_BOT + 1):
-            xs = np.where(samp_sel[y])[0]
-            xf = np.where(fill_sel[y])[0]
-            if len(xs) < 4 or len(xf) == 0:
-                continue
-            col = np.median(rgb_arr[y, xs], axis=0)
-            out[y, xf] = col
-        sm = cv2.GaussianBlur(out, (0, 0), sigma)
-        w = np.clip((sgn * (xx - edge)) / 4.0, 0, 1)                # 0=褶皱线 1=外侧 4px
-        w = (w * w * (3 - 2 * w)) * np.clip(fill_sel, 0, 1)
-        out = sm * w[:, :, None] + rgb_arr * (1 - w[:, :, None])
-        # 手臂外侧那半边再压一点暗：露出来的是圆柱状的体侧，而不是一块平板
-        sh = np.clip((sgn * (xx - edge) - 2.0) / 8.0, 0, 1)
-        sh = (sh * sh * (3 - 2 * sh)) * np.clip(fill_sel, 0, 1)
-        return out * (1 - 0.13 * sh[:, :, None])
-
-    samp_l = body_rows & yellow & (xx >= cl + 3) & (xx <= cl + 34)
-    samp_r = body_rows & yellow & (xx <= cr - 3) & (xx >= cr - 34)
-    torso_rgb = side_fill(rgb, samp_l, fp_l, cl, -1)
-    torso_rgb = side_fill(torso_rgb, samp_r, fp_r, cr, +1)
-
-    # 腿：从躯干内部（y=412）一路到底，中间按裆缝分左右；靠源图 alpha 保住裆部缺口
-    m_leg_l = (yy >= LEG_TOP) & (xx < 263)
-    m_leg_r = (yy >= LEG_TOP) & (xx >= 263)
+    # 逐行求无臂身体的左右轮廓（取包含中轴 x=262 的那一段）
+    xl_row = np.full(H, 262.0, np.float32)
+    xr_row = np.full(H, 262.0, np.float32)
+    for y_ in range(H):
+        row = np.where(n_al[y_] > 0.35)[0]
+        if len(row) == 0:
+            continue
+        runs_ = []
+        s0 = p0 = int(row[0])
+        for v in row[1:]:
+            v = int(v)
+            if v - p0 > 2:
+                runs_.append((s0, p0)); s0 = v
+            p0 = v
+        runs_.append((s0, p0))
+        best = min(runs_, key=lambda r: 0 if r[0] <= 262 <= r[1] else min(abs(r[0] - 262), abs(r[1] - 262)))
+        xl_row[y_], xr_row[y_] = best[0], best[1]
+    # 躯干侧边轮廓做平滑拟合（逐行采样有 1px 台阶，直接当切边旋转后会变成锯齿流苏）
+    ys_fit = np.arange(302, 413)
+    xl_poly = np.poly1d(np.polyfit(ys_fit, xl_row[302:413], 4))
+    xr_poly = np.poly1d(np.polyfit(ys_fit, xr_row[302:413], 4))
+    xl_row[300:416] = xl_poly(np.arange(300, 416))
+    xr_row[300:416] = xr_poly(np.arange(300, 416))
+    xL = np.take(xl_row, np.clip(yy, 0, H - 1))
+    xR = np.take(xr_row, np.clip(yy, 0, H - 1))
 
     parts = {}
 
@@ -260,38 +245,40 @@ def build_parts():
             img=Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), "RGBA"),
         )
 
-    # 背衬底片：整幅剪影的极低分辨率副本，压在所有切件之下。任何切件之间因为各自绕
-    # 不同轴心旋转而互相错开 1~2px 时，露出来的是「身体自己」而不是页面背景的冷灰。
-    bs = 0.30
-    bw, bh = int(round(W * bs)), int(round(H * bs))
-    bsmall = cv2.resize(np.dstack([rgb, al * 255]).astype(np.float32), (bw, bh),
-                        interpolation=cv2.INTER_AREA)
-    bsmall = np.dstack([cv2.GaussianBlur(bsmall[:, :, :3], (0, 0), 1.1), bsmall[:, :, 3]])
-    parts["base"] = dict(
-        x=0, y=0, w=W, h=H, raw=True,
-        img=Image.fromarray(np.clip(bsmall, 0, 255).astype(np.uint8), "RGBA"),
-    )
+    def sstep(t):
+        t = np.clip(t, 0.0, 1.0)
+        return t * t * (3.0 - 2.0 * t)
 
-    def alpha_of(m, feather=0.5):
-        """切件 alpha：掩膜羽化后乘源图 alpha（保留原图抗锯齿边，避免硬锯齿/白边）"""
-        if feather <= 0:
-            return m.astype(np.float32) * al
-        soft = np.clip(blur(m.astype(np.float32), feather) * 1.35, 0, 1)
-        return soft * al
+    # 躯干 / 腿：直接取 armless 原像素（与 idle.png 同坐标对齐），腿顶藏进躯干里
+    torso_m = (yy >= TORSO_TOP) & (yy <= 441) & (n_al > 0.0)
+    torso_m &= (yy >= 314) | ((xx >= 205) & (xx <= 320))
+    add_part("torso", n_rgb, torso_m.astype(np.float32) * n_al)
+    m_leg_l = (yy >= LEG_TOP) & (xx < 263)
+    m_leg_r = (yy >= LEG_TOP) & (xx >= 263)
+    add_part("leg_l", n_rgb, m_leg_l.astype(np.float32) * n_al)
+    add_part("leg_r", n_rgb, m_leg_r.astype(np.float32) * n_al)
 
-    def arm_part(name, m):
-        """手臂：整块取源图原色。顶端 5px 做渐隐——肩头那几行正好是源图的高光带，
-        硬切一刀会跟着手臂转出去变成一条亮杠，渐隐后就自然融进身体的高光里。"""
-        a = alpha_of(m) * top_ramp
-        add_part(name, rgb, a)
+    # 手臂：从 idle.png 取原图手臂（保留原装手型和黑手套）。
+    # 切边沿平滑后的无臂躯干侧线，切线处 2.5px 羽化并过渡到 armless 底色，
+    # 既不出现锯齿流苏，也不会把躯干像素带走形成残臂；不加外凸圆盘，避免腋下多出小肉球。
+    def build_arm(side):
+        if side == "L":
+            edge = xL
+            outer = (yy >= 303) & (yy <= 411) & (xx <= edge + 1) & (al > 0.01)
+            outer_a = outer * sstep((edge + 1.0 - xx) / 2.5)
+            w_arm = sstep((edge - xx) / 3.0)                    # 1=原图手臂，0=躯干底图(只在躯干内侧)
+        else:
+            edge = xR
+            outer = (yy >= 303) & (yy <= 411) & (xx >= edge - 1) & (al > 0.01)
+            outer_a = outer * sstep((xx - (edge - 1.0)) / 2.5)
+            w_arm = sstep((xx - edge) / 3.0)
+        arm_rgb = rgb * w_arm[:, :, None] + n_rgb * (1.0 - w_arm[:, :, None])
+        a = outer_a * np.clip(al * 1.2, 0, 1)
+        return arm_rgb, np.clip(a, 0, 1)
 
-    arm_part("arm_l", m_arm_l)
-    arm_part("arm_r", m_arm_r)
-    add_part("leg_l", rgb, alpha_of(m_leg_l, feather=0))
-    add_part("leg_r", rgb, alpha_of(m_leg_r, feather=0))
-
-    # 躯干：身体用源图原像素（保留全部明暗），只有手臂足迹区换成平滑推出来的身体侧面
-    add_part("torso", torso_rgb, alpha_of(m_torso))
+    for nm, side in (("arm_l", "L"), ("arm_r", "R")):
+        argb, aa = build_arm(side)
+        add_part(nm, argb, aa)
 
     # ---- 五官切件 ----
     def region_mask(m):
@@ -439,6 +426,10 @@ def mouth_svg(imgs) -> str:
           <ellipse cx="249" cy="272.5" rx="7.5" ry="5" fill="{tongue}"/>
         </g>
       </g>
+      <g class="m-shy">
+        <ellipse cx="249" cy="263.2" rx="9.8" ry="5.2" fill="{lip_bot}" opacity="0.9"/>
+        <path d="M238.4 261.2 Q243.4 257.4 249 261.2 T259.6 260.8" fill="none" stroke="{seam}" stroke-width="2.8" stroke-linecap="round"/>
+      </g>
     </g>"""
 
 
@@ -457,7 +448,12 @@ def eyes_defs_svg(stops) -> str:
     </clipPath>
     <clipPath id="petLidClosedR">
       <path d="M254 178 L362 178 L362 248 L254 248 Z"/>
-    </clipPath>"""
+    </clipPath>
+    <radialGradient id="petBlushGrad" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FF6C7C" stop-opacity="0.78"/>
+      <stop offset="55%" stop-color="#FF8894" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#FF9AA4" stop-opacity="0"/>
+    </radialGradient>"""
 
 
 def eyes_body_svg(imgs) -> str:
@@ -561,12 +557,39 @@ def marks_svg() -> str:
             f'</g></g>'
         )
 
+    def sweat_drop(x, y, s, rot, delay):
+        """害羞汗滴：浅蓝水滴 + 暖白描边 + 高光，轻微下落循环动画。"""
+        d = "M0 -14 C5.5 -5.5 10.5 0.5 10.5 6.5 C10.5 12.8 5.6 17 0 17 C-5.6 17 -10.5 12.8 -10.5 6.5 C-10.5 0.5 -5.5 -5.5 0 -14 Z"
+        return (
+            f'<g transform="translate({x} {y}) rotate({rot}) scale({s})">'
+            f'<g class="pet-mark-anim pet-anim-drip" style="animation-delay:{delay}s">'
+            f'<path d="{d}" fill="{halo}" stroke="{halo}" stroke-width="6" stroke-linejoin="round"/>'
+            f'<path d="{d}" fill="#8FD3F4" stroke="#5AA7D6" stroke-width="1.3" stroke-linejoin="round"/>'
+            f'<ellipse cx="-3.2" cy="5.2" rx="2.5" ry="4.2" fill="#FFFFFF" opacity="0.72" transform="rotate(18 -3.2 5.2)"/>'
+            f'</g></g>'
+        )
+
+    def shy_dot(x, y, r, delay):
+        return (
+            f'<g class="pet-mark-anim pet-anim-dot" style="animation-delay:{delay}s">'
+            f'<circle cx="{x}" cy="{y}" r="{r + 3.6:.1f}" fill="{halo}"/>'
+            f'<circle cx="{x}" cy="{y}" r="{r}" fill="{ink}"/>'
+            f'</g>'
+        )
+
     q3 = qmark(304, 78, 0.92, -8, 0.0) + qmark(329, 68, 0.96, 3, 0.18) + qmark(356, 79, 0.88, -4, 0.36)
     ex3 = exmark(312, 63, 1.05, -8, red, 0.0) + exmark(337, 56, 1.05, 2, red, 0.12) + exmark(362, 65, 0.98, -3, red, 0.24)
     warn1 = exmark(352, 68, 1.22, 10, amber, 0.0)
     dots = dot_ring(331, 116, 4.8, "pet-anim-dot", 0.0) + dot_ring(351, 99, 5.9, "pet-anim-dot", 0.26) + dot_ring(373, 81, 7.0, "pet-anim-dot", 0.52)
     zzz = zshape(316, 118, 0.68, -4, 0.0) + zshape(342, 97, 0.9, 2, 0.2) + zshape(369, 73, 1.12, -3, 0.4)
     stars = star(349, 88, 1.35, 0, 0.0) + star(380, 116, 0.85, 18, 0.3) + star(326, 122, 0.5, -8, 0.5)
+    shy_marks = (
+        sweat_drop(356, 84, 1.12, 12, 0.0)
+        + sweat_drop(379, 112, 0.64, 20, 0.42)
+        + shy_dot(322, 136, 2.6, 0.0)
+        + shy_dot(334, 145, 2.1, 0.2)
+        + shy_dot(345, 153, 1.7, 0.4)
+    )
     return f"""
     <g id="pet-marks" class="pet-marks">
       <g class="pet-mark pet-mark-happy">{stars}</g>
@@ -575,6 +598,7 @@ def marks_svg() -> str:
       <g class="pet-mark pet-mark-question">{q3}</g>
       <g class="pet-mark pet-mark-warn">{warn1}</g>
       <g class="pet-mark pet-mark-alert">{ex3}</g>
+      <g class="pet-mark pet-mark-shy">{shy_marks}</g>
     </g>"""
 
 
@@ -584,7 +608,7 @@ def svg_css() -> str:
     llx, lly = PIVOT_LEG_L
     rlx, rly = PIVOT_LEG_R
     hx, hy = PIVOT_HEAD
-    moods = ("happy", "sleep", "focus", "think", "question", "warn", "alert")
+    moods = ("happy", "sleep", "focus", "think", "question", "warn", "alert", "shy")
     mood_show = "".join(f'#petSvg[data-mood="{m}"] .m-{m}{{opacity:1}}' for m in moods)
     mood_hide_neutral = "".join(f'#petSvg[data-mood="{m}"] .m-neutral{{opacity:0}}' for m in moods)
     hide_others = ",".join(f"#petSvg .m-{m}" for m in moods)
@@ -617,6 +641,10 @@ def svg_css() -> str:
     #petSvg[data-mood="warn"] .pet-anim-shake{{animation:petMarkBob 1.9s ease-in-out infinite}}
     #petSvg[data-mood="sleep"] .pet-anim-float{{animation:petZzzFloat 2.8s ease-in-out infinite}}
     #petSvg[data-mood="happy"] .pet-anim-twinkle{{animation:petTwinkle 1.6s ease-in-out infinite}}
+    #petSvg[data-mood="shy"] .pet-anim-drip{{animation:petDrip 1.45s ease-in-out infinite}}
+    #petSvg .pet-blush{{opacity:0;transition:opacity .2s ease}}
+    #petSvg[data-mood="shy"] .pet-blush{{opacity:1}}
+    @keyframes petDrip{{0%,100%{{transform:translateY(-2.2px);opacity:.55}}50%{{transform:translateY(2.6px);opacity:1}}}}
     @keyframes petDot{{0%,100%{{opacity:.22}}35%,70%{{opacity:1}}}}
     @keyframes petMarkBob{{0%,100%{{transform:translateY(0) rotate(0deg)}}50%{{transform:translateY(-3px) rotate(2.5deg)}}}}
     @keyframes petMarkShake{{0%,100%{{transform:translate(0,0) rotate(0deg)}}25%{{transform:translate(-1.4px,0) rotate(-2deg)}}75%{{transform:translate(1.4px,0) rotate(2deg)}}}}
@@ -637,6 +665,8 @@ def svg_css() -> str:
     #petSvg[data-mood="warn"] .brow-r{{transform:translate(305px,173px) rotate(9deg) translate(-305px,-173px) translate(0px,-1px)}}
     #petSvg[data-mood="alert"] .brow-l{{transform:translate(190px,177px) rotate(-13deg) translate(-190px,-177px) translate(0px,-3px)}}
     #petSvg[data-mood="alert"] .brow-r{{transform:translate(305px,173px) rotate(13deg) translate(-305px,-173px) translate(0px,-3px)}}
+    #petSvg[data-mood="shy"] .brow-l{{transform:translate(190px,177px) rotate(-14deg) translate(-190px,-177px) translate(1px,3px)}}
+    #petSvg[data-mood="shy"] .brow-r{{transform:translate(305px,173px) rotate(14deg) translate(-305px,-173px) translate(-1px,3px)}}
     """
 
 
@@ -661,7 +691,6 @@ def build_svg(parts, stops) -> str:
     {eyes_defs_svg(stops)}
   </defs>
   <g id="pet-root" class="pet-root">
-    <g id="pet-base" class="pet-base">{imgs["base"]}</g>
     <g id="pet-leg-l" class="pet-leg-l">{imgs["leg_l"]}</g>
     <g id="pet-leg-r" class="pet-leg-r">{imgs["leg_r"]}</g>
     <g id="pet-torso" class="pet-torso">{imgs["torso"]}</g>
@@ -676,6 +705,14 @@ def build_svg(parts, stops) -> str:
       <g id="pet-brows" class="pet-brows">
         <g class="brow brow-l">{imgs["brow_l"]}</g>
         <g class="brow brow-r">{imgs["brow_r"]}</g>
+      </g>
+      <g id="pet-blush" class="pet-blush">
+        <ellipse cx="178" cy="238" rx="22" ry="10.5" fill="url(#petBlushGrad)" transform="rotate(-7 178 238)"/>
+        <ellipse cx="320" cy="236" rx="22" ry="10.5" fill="url(#petBlushGrad)" transform="rotate(7 320 236)"/>
+        <g stroke="#E4576C" stroke-width="2.2" stroke-linecap="round" opacity="0.62">
+          <path d="M170 235 L176 241"/><path d="M177 233.5 L183 239.5"/><path d="M184 233 L189.5 238.5"/>
+          <path d="M312 233.5 L317.5 239"/><path d="M319 232.5 L325 238.5"/><path d="M326 232 L332 238"/>
+        </g>
       </g>
       {mouth_svg(imgs)}
       {marks_svg()}

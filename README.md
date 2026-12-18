@@ -16,7 +16,8 @@
 
 ## 近期更新（v2.2.0）
 
-- **3D 贴图骨架桌宠**：舞台豆奶改成 2.5D 贴图骨架 SVG 动图——从 3D 盲盒静态贴图（`assets/pet/3d/idle.png`）切出躯干 / 双臂 / 双腿 / 头部底板 / 双眼 / 双眉 / 嘴唇并 base64 内嵌，底部加整幅剪影背衬底片兜底防白缝（手臂压在头部之上、头底沿沿发丝软边曲线裁切、躯干按行中位数补齐体侧圆柱明暗、眼睑复用同位置原皮肤贴片避免盖眉与色带）；手肘、膝盖、颈部锚点通过 CSS 变量 60fps 驱动摆臂迈腿、歪头、呼吸弹跳与眼神跟随光标，三态眨眼 + 8 种情绪嘴型 / 眉形 / 标点符号（开心星星 / 睡意 Zzz / 专注 / 思考 `。。。` / 疑问 `？？？` / 委屈 `！` / 惊慌 `！！！`），保留 3D 盲盒质感。生成脚本：`assets/pet/svg/build_pet_rig3d.py`。
+- **2.5D 贴图骨架桌宠**：舞台豆奶改成 2.5D 贴图骨架 SVG 动图——从无臂干净底图 `assets/pet/2d5/source/armless.png` 取躯干 / 双腿，从 `assets/pet/2d5/source/idle.png` 取原装手臂 / 头部底板 / 双眼 / 双眉 / 嘴唇并 base64 内嵌，手臂沿平滑后的躯干侧线裁切羽化（无背衬层、无四手残影、无锯齿轮廓）；手肘、膝盖、颈部锚点通过 CSS 变量 60fps 驱动摆臂迈腿、歪头、呼吸弹跳与眼神跟随光标，三态眨眼 + 9 种情绪嘴型 / 眉形 / 标点符号（开心星星 / 睡意 Zzz / 专注 / 思考 `。。。` / 疑问 `？？？` / 委屈 `！` / 惊慌 `！！！` / 害羞脸红 + 汗滴 `…`），保留 3D 盲盒质感。生成脚本：`assets/pet/svg/build_pet_rig3d.py`，全套切件导出脚本：`assets/pet/svg/export_pet_2d5.py`（已删除旧 3D 姿态 PNG 与旧版矢量桌宠素材）；全套切件/切图与预览图打包在 `assets/pet/pet_2d5_textures.zip`（说明见 `assets/pet/2d5/README.md`）。
+- **本地意图检测 · 桌宠互动**：在 Rust 采集层用本地规则实时识别用户短句，**零网络请求、零延迟、不上传也不保存原文**，只携带 `kind + confidence + ts + id`：说「谢谢 / 你好厉害 / 做得棒 / 辛苦了」→ 豆奶欢呼点赞 + 开心星星；说「你好呀」→ 挥手打招呼；被骂 / 被批评（如「你真笨」「笨蛋」「you are stupid」）→ 害羞脸红（八字眉、波浪嘴、腮红、汗滴 `…` 与扭捏姿态约 3.4 秒）；提问 → 托腮思考约 3 秒。只处理实时新增的 `role=user` 消息，跳过历史回填 / 代码块 / 引用 / 系统注入与长文本；「这个接口垃圾又报错了」这类带工作名词的吐槽不会触发；优先级 **告警 / 拖拽 / 晕眩 > 明确意图 > 工作 mood**，约 4.5 秒后自动回到工作状态。
 - **点击卡死修复**：桌宠舞台拖拽租约改为 60Hz 光标轮询 + 椭圆命中区，鼠标松开 / 失焦 / 指针捕获丢失会自动释放，连续点击不再卡住；设置页缓存命中率滑块改为松手才提交；全局搜索不再每次按键强制全量刷新；弹窗焦点不再被快照刷新抢走；战报图改为阻塞线程池写盘；设置保存加序号防旧回包覆盖；修复「始终置顶」开关未真正生效。
 - **界面与打包细节**：桌宠舞台命中区与点击分区按新骨架重算，头像裁剪同步适配；清理 `widgets.css` 中与 SVG 驱动冲突的旧挥手动画；桌面 / 开始菜单 / 启动快捷方式指向 release 可执行文件。
 
@@ -42,7 +43,7 @@
 | 宽屏分析台 1440×900 | 最小 1120×720，顶栏含最大化/还原与左侧栏折叠；`15px` 基准字号 + 全局 UI 缩放 90%/100%/115%/130%；总览含 KPI（含套餐续航预测）、会话统计、上下文窗口、响应式累计曲线与堆叠图、**工具健康 Token 黑洞榜**、**僵尸 Skill 体检**、**项目/工作区账单聚合**；异常中心/趋势比价/价目设置自适应铺满、长列表窗内滚动，设置按宽度自动 2/3 列瀑布分栏、列底对齐；另有会话与子智能体、**项目统计**（按项目文件夹汇总全部会话费用，可展开查看每个会话并跳转）、全文搜索与归档、异常与上下文体检、趋势与比价、价目与设置 |
 | P3 高效洞察 | 套餐续航（近 7 个有消耗自然日日均 → 剩余天数 / 预计耗尽日）；工具报错率 / 平均返回 Token / 上下文污染占比；近 30 天僵尸 Skill 交叉比对；从轨迹读写路径提取项目点数 / 最常工具 / 报错率；压缩前后 Diff 摘要；`Ctrl+K` 全局命令面板（跳转、快捷操作、会话语义搜索、历史消息搜索、设置快捷）；双会话对比（轮次、缓存命中、上下文膨胀斜率、总点数）；暖瓷毛玻璃**今日战报卡**（浏览器预览、保存 PNG、复制文字）；45 分钟久坐提醒 + 伸懒腰音效；托盘快捷切换桌宠自动漫步 / 静音 / 主题 |
 | 多窗口形态 | `panel` 480×740 · `dashboard` 1440×900 · `pill` 340×52 · `pet` 150×200（纯透明无 Acrylic）· `dock` 6×86 边缘光刃 · `pet-stage` 全屏透明桌宠舞台；看板右上角含最小化与关闭到托盘；关闭后后台继续监控；透明窗按真实窗口区域裁剪圆角（`SetWindowRgn`） |
-| 3D 桌宠舞台 | `pet-stage` 全工作区透明无焦点置顶舞台（`WS_EX_LAYERED / TRANSPARENT / NOACTIVATE / TOOLWINDOW`），60Hz 光标椭圆命中 + 拖拽租约动态穿透；**2.5D 3D 贴图骨架 SVG 动图**（摆臂迈腿 / 歪头 / 眨眼 / 眼神跟随 / 8 种情绪嘴型眉形与标点 `。。。` `？？？`）+ 60fps 物理引擎（重力 2200px/s²、挤压拉伸、墙壁回弹、漫步/疾跑/急刹/跳跃/打盹/拎起挣扎/抛掷晕眩/摸头/戳肚皮/托腮/点赞/告警）+ 粒子与 Web Audio 合成音效；**鼠标悬停在豆奶身上按住 Ctrl + 滚轮可缩放角色本体（40%–1000%，只缩放人物、不影响界面字体，命中椭圆同步缩放并持久化）**；自由漫步即时起步 + 防静止看门狗；**单击逗豆奶**（头部开心点赞、身体戳跳，连戳 4 次气鼓鼓）、**右键直接打开面板**、**双击打开分析台**、拖动可抛掷；保留角落小窗形态 |
+| 2.5D 桌宠舞台 | `pet-stage` 全工作区透明无焦点置顶舞台（`WS_EX_LAYERED / TRANSPARENT / NOACTIVATE / TOOLWINDOW`），60Hz 光标椭圆命中 + 拖拽租约动态穿透；**2.5D 贴图骨架 SVG 动图**（摆臂迈腿 / 歪头 / 眨眼 / 眼神跟随 / 9 种情绪嘴型眉形与标点 `。。。` `？？？` 害羞腮红）+ 60fps 物理引擎（重力 2200px/s²、挤压拉伸、墙壁回弹、漫步/疾跑/急刹/跳跃/打盹/拎起挣扎/抛掷晕眩/摸头/戳肚皮/托腮/点赞/告警）+ 本地用户意图检测（夸/谢/打招呼→欢呼、被骂→害羞脸红、提问→思考）+ 粒子与 Web Audio 合成音效；**鼠标悬停在豆奶身上按住 Ctrl + 滚轮可缩放角色本体（40%–1000%，只缩放人物、不影响界面字体，命中椭圆同步缩放并持久化）**；自由漫步即时起步 + 防静止看门狗；**单击逗豆奶**（头部开心点赞、身体戳跳，连戳 4 次气鼓鼓）、**右键直接打开面板**、**双击打开分析台**、拖动可抛掷；保留角落小窗形态 |
 | 子智能体监控 | 运行中 / 等待中 / 已静止分组，主 Agent 标记、轮次、工具、输出 tok、花费、最近活跃 |
 | 异常中心 | 工具报错、空回复、死循环嫌疑、上下文压缩、模型未定价；桌面通知 + 托盘提示 |
 | 全文搜索与归档 | SQLite FTS5 trigram 中英文子串检索（`\u0001…\u0002` 高亮）；导出 Markdown（可选折叠工具结果 / 统计头）、CSV / JSON 报表、配置与价目备份导入导出 |
@@ -65,6 +66,7 @@ dounai-powertools (单二进制)
 │  │  ├─ billing/             含 cache_input 的透明计费 + 20 模型比价
 │  │  ├─ export/              Markdown（<details> 折叠）/ CSV(BOM) / JSON 报表 / 配置 bundle
 │  │  ├─ engine.rs            CoreEngine：增量扫描 → 存储 → 分析 → 快照
+│  │  ├─ pet_intent.rs       桌宠意图本地规则分类器（praise / thanks / greet / scold / question，不保存原文）
 │  │  └─ mcp.rs               STDIO MCP Server（行分隔 JSON-RPC + Content-Length 兼容）
 │  ├─ tauri.conf.json         6 个窗口定义（panel / dashboard / pill / pet / dock / pet_stage，透明无边框）、bundle 图标
 │  └─ capabilities/           Tauri v2 ACL（窗口拖动 / 最小化 / 关闭 / 事件 / 热键 / 通知 / 自启）
@@ -72,11 +74,11 @@ dounai-powertools (单二进制)
 │  ├─ styles/                 tokens.css（三主题 RGB token）/ glass.css（Optic Frost 基类）/ widgets.css
 │  ├─ components/             Charts（响应式 SVG）/ P3Insights（工具健康·僵尸 Skill·项目聚合·战报卡·双会话对比）/ CommandPalette（Ctrl+K）/ SessionStatsCard / ContextBreakdownCard / SubagentStrip / TurnList / TrendCharts / ModelCompareCard / PricingStudio / BudgetGuard 等
 │  ├─ windows/                PanelWindow / DashboardWindow / PillWindow / EdgeDockWindow / PetWindow / PetStageWindow
-│  ├─ pet/                    assets / audio / engine（60fps 物理与行为引擎）
+│  ├─ pet/                    assets / audio / engine（60fps 物理与行为引擎）/ rigPose（2.5D 骨架姿态驱动）
 │  ├─ store/usePowertoolsStore.ts   zustand 状态机
 │  └─ lib/                    api.ts（Tauri invoke / 浏览器演示数据自动切换）、demo.ts、format.ts、pet.ts
-├─ assets/pet/3d/             11 张透明 3D 豆奶姿态 PNG（idle/run/walk/sleep/blush/pout/think/work/thumb/panic/drag）
-├─ assets/pet/svg/            旧版矢量桌宠备用素材
+├─ assets/pet/2d5/            2.5D 全套切件（parts/ 13 张透明底 PNG + manifest.json + 三张总览图 + 生成底图 source/）
+├─ assets/pet/svg/            2.5D 骨架 SVG（pet_rig.svg）与生成/导出脚本
 ├─ docs/screenshots/          README 界面预览图（内置演示数据）
 └─ public/fonts/              Plus Jakarta Sans + IBM Plex Mono 子集（合计 35.8KB < 45KB）
 ```

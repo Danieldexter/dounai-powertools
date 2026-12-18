@@ -1,0 +1,98 @@
+{
+  "coordinate_space": "512x512 (same as assets/pet/2d5/source/idle.png)",
+  "atlas": "assets/pet/svg/pet_rig.svg",
+  "note": "透明底 RGBA 切件；在 512×512 画布按 x/y 贴回即为静置原图",
+  "parts": {
+    "torso": {
+      "file": "torso.png",
+      "x": 186,
+      "y": 286,
+      "w": 156,
+      "h": 156
+    },
+    "head_base": {
+      "file": "head_base.png",
+      "x": 124,
+      "y": 50,
+      "w": 274,
+      "h": 255
+    },
+    "arm_l": {
+      "file": "arm_l.png",
+      "x": 157,
+      "y": 303,
+      "w": 55,
+      "h": 109
+    },
+    "arm_r": {
+      "file": "arm_r.png",
+      "x": 314,
+      "y": 303,
+      "w": 57,
+      "h": 109
+    },
+    "leg_l": {
+      "file": "leg_l.png",
+      "x": 188,
+      "y": 412,
+      "w": 75,
+      "h": 71
+    },
+    "leg_r": {
+      "file": "leg_r.png",
+      "x": 263,
+      "y": 412,
+      "w": 77,
+      "h": 73
+    },
+    "eye_l": {
+      "file": "eye_l.png",
+      "x": 161,
+      "y": 183,
+      "w": 63,
+      "h": 68
+    },
+    "eye_r": {
+      "file": "eye_r.png",
+      "x": 268,
+      "y": 188,
+      "w": 73,
+      "h": 50
+    },
+    "brow_l": {
+      "file": "brow_l.png",
+      "x": 170,
+      "y": 166,
+      "w": 48,
+      "h": 17
+    },
+    "brow_r": {
+      "file": "brow_r.png",
+      "x": 269,
+      "y": 164,
+      "w": 73,
+      "h": 20
+    },
+    "mouth_neutral": {
+      "file": "mouth_neutral.png",
+      "x": 225,
+      "y": 248,
+      "w": 43,
+      "h": 27
+    },
+    "lid_patch_l": {
+      "file": "lid_patch_l.png",
+      "x": 152,
+      "y": 180,
+      "w": 84,
+      "h": 68
+    },
+    "lid_patch_r": {
+      "file": "lid_patch_r.png",
+      "x": 258,
+      "y": 176,
+      "w": 96,
+      "h": 70
+    }
+  }
+}

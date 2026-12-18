@@ -5,7 +5,7 @@ import type { AgentInfo, SnapshotPayload } from '../types';
 import { getAgentDetail, isTauri } from '../lib/api';
 import { compactTok, fmtInt, fmtPoints, money, pointsOf, sessionLabel } from '../lib/format';
 import { usePowertoolsStore } from '../store/usePowertoolsStore';
-import idleArt from '../../assets/pet/3d/idle.png';
+import idleArt from '../../assets/pet/2d5/source/idle.png';
 
 function EmptyHint({ text }: { text: string }) {
   return (

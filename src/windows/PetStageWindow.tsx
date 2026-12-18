@@ -218,6 +218,18 @@ export function PetStageWindow() {
   clickThroughRef.current = clickThrough;
   if (audioRef.current) audioRef.current.muted = muted;
 
+  // 消费 Rust 意图事件（按递增 id 去重，只触发一次）：夸/谢/打招呼→欢呼，被骂→害羞，提问→思考
+  const lastIntentIdRef = useRef<number | null>(null);
+  const intentEvent = snapshot?.pet_intent;
+  useEffect(() => {
+    if (!intentEvent) return;
+    if (lastIntentIdRef.current === intentEvent.id) return;
+    lastIntentIdRef.current = intentEvent.id;
+    const age = Date.now() / 1000 - intentEvent.ts;
+    if (age > 8 || age < -5) return;
+    engRef.current?.react(intentEvent.kind);
+  }, [intentEvent]);
+
   // 暂态提示 5s 后淡出
   useEffect(() => {
     const t = window.setTimeout(() => setShowHint(false), 5200);

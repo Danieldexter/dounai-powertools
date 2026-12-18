@@ -1,5 +1,5 @@
 // 桌宠资产常量：舞台豆奶使用 2.5D 贴图骨架动图（assets/pet/svg/pet_rig.svg 由 build_pet_rig3d.py
-// 从 3D 盲盒贴图切件生成，由引擎 60fps 驱动骨骼变量）；战报卡仍直接引用 assets/pet/3d/idle.png。
+// 从 assets/pet/2d5/source/ 底图切件生成，由引擎 60fps 驱动骨骼变量）；战报卡引用 2d5/source/idle.png。
 export type PetAction =
   | 'idle'
   | 'walk'
@@ -16,7 +16,8 @@ export type PetAction =
   | 'think'
   | 'work'
   | 'thumb'
-  | 'panic';
+  | 'panic'
+  | 'shy';
 
 export const PET_ACTIONS_META: Record<PetAction, { label: string; tip?: string }> = {
   idle: { label: '待机呼吸' },
@@ -35,6 +36,7 @@ export const PET_ACTIONS_META: Record<PetAction, { label: string; tip?: string }
   work: { label: '认真敲键盘干活' },
   thumb: { label: '举手欢呼点赞' },
   panic: { label: '抱头惊慌告警' },
+  shy: { label: '不好意思脸红线线' },
 };
 
 /** 舞台宠物盒尺寸（px）：pet_rig.svg viewBox 310×464 → 高 220、宽 148（等比 meet 居中） */

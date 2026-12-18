@@ -1026,6 +1026,20 @@ pub struct Totals {
     pub tool_calls: i64,
 }
 
+/// 桌宠意图事件：由本地规则从新到达的用户短句识别，只携带类型与置信度，不携带原文。
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct PetIntentEvent {
+    /// 引擎内单调递增的序号，前端据此去重（只触发一次）
+    #[serde(default)]
+    pub id: i64,
+    #[serde(default)]
+    pub ts: f64,
+    /// praise | thanks | greet | scold | question
+    pub kind: String,
+    #[serde(default)]
+    pub confidence: f64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct SnapshotPayload {
     pub generated_at: String,
@@ -1086,4 +1100,7 @@ pub struct SnapshotPayload {
     pub sessions_dir: String,
     #[serde(default)]
     pub version: String,
+    /// 最近一次检测到的桌宠意图（同一事件在后续快照中保持不变，由 id 去重）
+    #[serde(default)]
+    pub pet_intent: Option<PetIntentEvent>,
 }

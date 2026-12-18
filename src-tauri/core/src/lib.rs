@@ -10,6 +10,7 @@ pub mod engine;
 pub mod export;
 pub mod mcp;
 pub mod paths;
+pub mod pet_intent;
 pub mod pricing;
 pub mod runtime;
 pub mod settings;

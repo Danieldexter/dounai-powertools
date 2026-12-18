@@ -73,6 +73,9 @@ pub struct CoreEngine {
     fingerprint: String,
     model: Option<String>,
     official: IdbScan,
+    /// 最近一次实时识别到的桌宠意图（仅在内存中保留，重启不重放）
+    last_intent: Option<PetIntentEvent>,
+    intent_seq: i64,
 }
 
 impl CoreEngine {
@@ -110,6 +113,8 @@ impl CoreEngine {
             fingerprint: String::new(),
             model: settings_placeholder_model(),
             official: IdbScan::default(),
+            last_intent: None,
+            intent_seq: 0,
         })
     }
 
@@ -227,6 +232,7 @@ impl CoreEngine {
         // 4) 增量扫描所有 agent
         let discovered = sessions::discover_agents(&self.paths.sessions_dir);
         let mut infos: Vec<AgentInfo> = Vec::new();
+        let mut intent_candidates: Vec<(String, String, PetIntentEvent)> = Vec::new();
         for (sid, aid) in discovered {
             let prev = self.store.load_state(&sid, &aid);
             let limit = self.settings.context_limit;
@@ -253,10 +259,45 @@ impl CoreEngine {
             // 成本在 build 时计算，这里只做占位写入
             summary.cost_cny = 0.0;
             let _ = self.store.upsert_agent(&summary);
+            for ev in scan.intents.iter() {
+                intent_candidates.push((sid.clone(), aid.clone(), ev.clone()));
+            }
             infos.push(scan.info);
         }
         infos.sort_by(|a, b| b.last_active_ts.partial_cmp(&a.last_active_ts).unwrap_or(std::cmp::Ordering::Equal));
         self.agents = infos;
+
+        // 4.5) 桌宠意图：只接受主 Agent（同会话里 assistant_turns 最多者）的实时事件，同类型 1.5s 内去重
+        if !intent_candidates.is_empty() {
+            let mut latest: Option<PetIntentEvent> = None;
+            for (sid, aid, ev) in intent_candidates {
+                let is_main = self
+                    .agents
+                    .iter()
+                    .filter(|a| a.session == sid)
+                    .max_by_key(|a| a.assistant_turns)
+                    .map(|a| a.agent == aid)
+                    .unwrap_or(false);
+                if !is_main {
+                    continue;
+                }
+                if latest.as_ref().map(|cur| ev.ts >= cur.ts).unwrap_or(true) {
+                    latest = Some(ev);
+                }
+            }
+            if let Some(mut ev) = latest {
+                let dup = self
+                    .last_intent
+                    .as_ref()
+                    .map(|prev| prev.kind == ev.kind && (ev.ts - prev.ts).abs() < 1.5)
+                    .unwrap_or(false);
+                if !dup {
+                    self.intent_seq += 1;
+                    ev.id = self.intent_seq;
+                    self.last_intent = Some(ev);
+                }
+            }
+        }
 
         // 5) title_map：窗口标题 → conversation_id
         if let Some(title) = chat_title {
@@ -1203,6 +1244,7 @@ impl CoreEngine {
             project_ledger,
             sessions_dir: self.paths.sessions_dir.to_string_lossy().to_string(),
             version: crate::VERSION.to_string(),
+            pet_intent: self.last_intent.clone(),
         }
     }
 

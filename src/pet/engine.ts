@@ -332,7 +332,7 @@ export class PetEngine {
   /** 切到自由漫步 / 重新显示舞台时立刻起步（漫步或小跑），不用等当前坐着/发呆计时结束 */
   kickRoam() {
     if (this.dragging || this.airborne) return;
-    if (this.action === 'panic' || this.action === 'blush' || this.action === 'pout' || this.action === 'dizzy' || this.action === 'wake' || this.action === 'skid' || this.action === 'drag') return;
+    if (this.action === 'panic' || this.action === 'blush' || this.action === 'shy' || this.action === 'pout' || this.action === 'dizzy' || this.action === 'wake' || this.action === 'skid' || this.action === 'drag') return;
     this.roamStill = 0;
     if (Math.random() < 0.6) this.startWalk();
     else this.startRun();
@@ -359,6 +359,36 @@ export class PetEngine {
     const k = this.scale;
     for (let i = 0; i < 2; i++) {
       this.spawn('note', this.x + rand(-42, 42) * k, this.y - rand(150, 188) * k, { vx: rand(-22, 22) * k, vy: rand(-64, -38) * k, life: rand(1.0, 1.5), size: rand(16, 21) * k, color: '#f0a23a' });
+    }
+  }
+
+  /** 用户消息意图触发：夸/谢/打招呼 → 欢呼点赞，被骂 → 害羞脸红，提问 → 托腮思考。
+   *  告警惊慌 / 拖拽 / 晕眩优先级更高，不抢戏。 */
+  react(kind: string) {
+    if (this.dragging || this.airborne) return;
+    if (this.action === 'panic' || this.action === 'dizzy' || this.action === 'drag') return;
+    switch (kind) {
+      case 'praise':
+      case 'thanks':
+        this.cheer();
+        this.hearts(2);
+        break;
+      case 'greet':
+        this.start('thumb', 2.0);
+        this.impulse(0.1);
+        this.sound('cheer', 0.8);
+        break;
+      case 'scold':
+        this.start('shy', 3.4);
+        this.impulse(-0.07);
+        this.sound('pout', 0.7);
+        break;
+      case 'question':
+        this.start('think', 3.0);
+        this.sound('poke', 0.35);
+        break;
+      default:
+        break;
     }
   }
 
@@ -548,7 +578,7 @@ export class PetEngine {
     this.x = clamp(this.x, this.xMin, this.xMax);
 
     // 豆包告警：抱头惊慌告警（盖过普通自主行为，但让位给摸头/气鼓鼓/晕眩等互动锁定）
-    const lock = this.action === 'blush' || this.action === 'pout' || this.action === 'dizzy' || this.action === 'wake' || this.action === 'skid';
+    const lock = this.action === 'blush' || this.action === 'shy' || this.action === 'pout' || this.action === 'dizzy' || this.action === 'wake' || this.action === 'skid';
     if ((input.mood === 'alert' || input.shaking) && !lock) {
       if (this.action !== 'panic') {
         this.anchorX = clamp(this.x, this.xMin, this.xMax);
@@ -571,6 +601,7 @@ export class PetEngine {
     const roamLocked =
       this.action === 'panic' ||
       this.action === 'blush' ||
+      this.action === 'shy' ||
       this.action === 'pout' ||
       this.action === 'dizzy' ||
       this.action === 'wake' ||
@@ -755,6 +786,19 @@ export class PetEngine {
           this.squash = clamp(this.squash + (Math.random() < 0.5 ? 0.04 : 0), -0.34, 0.34);
         }
         if (now >= this.until) this.start('idle', rand(0.8, 1.5));
+        break;
+      }
+      case 'shy': {
+        // 不好意思：小幅左右扭捏 + 偶尔冒小汗滴
+        this.tilt = Math.sin(now * 7.2) * 2.6;
+        this.bob = Math.sin(now * 4.4) * 1.1;
+        this.fxTimer -= dt;
+        if (this.fxTimer <= 0) {
+          this.fxTimer = 0.58;
+          const k = this.scale;
+          this.spawn('sweat', this.x + 50 * k, this.y - 160 * k, { vx: rand(8, 26) * k, vy: rand(-34, -14) * k, life: 0.55, size: rand(5, 8) * k });
+        }
+        if (now >= this.until) this.start('idle', rand(0.8, 1.4));
         break;
       }
       case 'pout': {

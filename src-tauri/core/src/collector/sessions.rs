@@ -76,6 +76,8 @@ pub struct AgentScan {
     pub compact: Option<CompactEvent>,
     pub rewritten: bool,
     pub state_changed: bool,
+    /// 本次增量扫描中新到达的用户消息命中的桌宠互动意图（回填历史时不产生）
+    pub intents: Vec<PetIntentEvent>,
 }
 
 const MAX_FTS_CONTENT: usize = 8000;
@@ -385,6 +387,7 @@ pub fn scan_agent(
 
     let mut new_turns: Vec<NewTurn> = Vec::new();
     let mut new_messages: Vec<FtsMessage> = Vec::new();
+    let mut intents: Vec<PetIntentEvent> = Vec::new();
     let mut anomalies_before = state.anomalies.len();
     let mut compact: Option<CompactEvent> = None;
     let mut state_changed = rewritten;
@@ -409,6 +412,7 @@ pub fn scan_agent(
                             default_model,
                             &mut new_turns,
                             &mut new_messages,
+                            &mut intents,
                         );
                     }
                 }
@@ -567,6 +571,7 @@ pub fn scan_agent(
         compact,
         rewritten,
         state_changed,
+        intents,
     })
 }
 
@@ -582,6 +587,7 @@ fn parse_chunk(
     default_model: Option<&str>,
     new_turns: &mut Vec<NewTurn>,
     new_messages: &mut Vec<FtsMessage>,
+    intents: &mut Vec<PetIntentEvent>,
 ) {
     for line in chunk.split(|b| *b == b'\n') {
         let line = match std::str::from_utf8(line) {
@@ -810,6 +816,12 @@ fn parse_chunk(
             }
             "user" => {
                 state.user_messages += 1;
+                // 只对实时新增的真实用户消息做意图检测；历史回填不触发，避免应用启动时乱演
+                if !backfill {
+                    if let Some((kind, confidence)) = crate::pet_intent::classify(&text) {
+                        intents.push(PetIntentEvent { id: 0, ts: now, kind: kind.to_string(), confidence });
+                    }
+                }
             }
             _ => {}
         }
@@ -1010,6 +1022,32 @@ mod tests {
     }
 
     #[test]
+    fn classifies_live_user_intents_only() {
+        let root = tmp_dir("intent");
+        let (sid, aid) = ("s-intent", "main");
+        let traj = write_traj(&root, sid, aid, &[serde_json::json!({"role":"user","content":"谢谢你，你好厉害"})]);
+        // 首次扫描是历史回填：不产生意图事件，避免启动时乱演
+        let s1 = scan_agent(&root, sid, aid, 300000, None, 1000.0, None).unwrap();
+        assert!(s1.intents.is_empty());
+
+        append_lines(&traj, &[serde_json::json!({"role":"user","content":"谢谢你"})]);
+        let s2 = scan_agent(&root, sid, aid, 300000, Some(&s1.state), 2000.0, None).unwrap();
+        assert_eq!(s2.intents.len(), 1);
+        assert_eq!(s2.intents[0].kind, "thanks");
+        assert_eq!(s2.intents[0].ts, 2000.0);
+
+        append_lines(&traj, &[serde_json::json!({"role":"user","content":"你真笨"})]);
+        let s3 = scan_agent(&root, sid, aid, 300000, Some(&s2.state), 3000.0, None).unwrap();
+        assert_eq!(s3.intents.len(), 1);
+        assert_eq!(s3.intents[0].kind, "scold");
+
+        append_lines(&traj, &[serde_json::json!({"role":"user","content":"这个接口又报错了"})]);
+        let s4 = scan_agent(&root, sid, aid, 300000, Some(&s3.state), 4000.0, None).unwrap();
+        assert!(s4.intents.is_empty(), "工作吐槽不应触发桌宠意图");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+#[test]
     fn detects_loop_error_empty_and_compact() {
         let root = tmp_dir("anom");
         let sid = "s2";

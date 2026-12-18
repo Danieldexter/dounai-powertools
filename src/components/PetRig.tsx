@@ -75,6 +75,19 @@ export function derivePetState(s: SnapshotPayload | null): PetState {
   if (warn) {
     return { mood: 'warn', alert: warn.summary, shaking: false, title: '最近有工具报错 / 压缩回落' };
   }
+  // 本地意图检测：用户夸/谢/打招呼 → 开心，骂/批评 → 害羞脸红，提问 → 思考（约 4.5s 后回工作状态）
+  const pi = s.pet_intent;
+  if (pi && recent(pi.ts, 4.5)) {
+    if (pi.kind === 'scold') {
+      return { mood: 'shy', alert: null, shaking: false, title: '被批评了，有点不好意思…' };
+    }
+    if (pi.kind === 'praise' || pi.kind === 'thanks' || pi.kind === 'greet') {
+      return { mood: 'happy', alert: null, shaking: false, title: '被你夸到啦，好开心！' };
+    }
+    if (pi.kind === 'question') {
+      return { mood: 'think', alert: null, shaking: false, title: '在想怎么回答你…' };
+    }
+  }
   if (s.anomalies.some((a) => a.kind === 'loop_suspect')) {
     // 本会话存在死循环嫌疑（稍早）：保持 warn 提示
     return { mood: 'warn', alert: s.anomalies.find((a) => a.kind === 'loop_suspect')!.summary, shaking: false, title: '本会话存在死循环嫌疑' };

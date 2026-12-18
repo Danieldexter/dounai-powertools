@@ -831,6 +831,7 @@ export function buildDemoSnapshot(theme: string): SnapshotPayload {
     ],
     sessions_dir: 'C:\\Users\\…\\DoubaoWork\\User Data\\Default\\.sessions',
     version: '2.2.0',
+    pet_intent: null,
   };
 }
 

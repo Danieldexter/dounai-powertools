@@ -557,6 +557,15 @@ export interface SnapshotPayload {
   project_ledger?: ProjectLedgerRow[];
   sessions_dir: string;
   version: string;
+  /** 本地规则检测到的用户意图（仅类型+置信度，不含原文；id 递增用于去重） */
+  pet_intent?: PetIntentEvent | null;
+}
+
+export interface PetIntentEvent {
+  id: number;
+  ts: number;
+  kind: 'praise' | 'thanks' | 'greet' | 'scold' | 'question' | string;
+  confidence: number;
 }
 
 export interface Toast {
