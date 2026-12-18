@@ -390,7 +390,7 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
           {
             key: 'pet_roam',
             label: '桌宠自动漫步',
-            hint: '单击逗豆奶，右键菜单打开面板',
+            hint: '单击逗豆奶，右键直接打开面板',
             kws: '桌宠 pet 漫步 roam 走动 动画 单击 逗 右键 面板',
             ctrl: <Switch on={!!s.pet_roam} onChange={(v) => update({ pet_roam: v })} label="桌宠自动漫步" />,
           },

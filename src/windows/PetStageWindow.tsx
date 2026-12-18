@@ -61,7 +61,6 @@ interface GrabInfo {
 
 export function PetStageWindow() {
   const snapshot = usePowertoolsStore((s) => s.snapshot);
-  const updateSettings = usePowertoolsStore((s) => s.updateSettings);
   const pet = derivePetState(snapshot);
   const petRoam = snapshot?.settings.pet_roam !== false;
   const clickThrough = snapshot?.settings.pet_click_through === true;
@@ -70,9 +69,8 @@ export function PetStageWindow() {
   if (!engRef.current) engRef.current = new PetEngine(window.innerWidth || 1280, window.innerHeight || 800);
 
   const [frame, setFrame] = useState<PetFrame>(() => engRef.current!.frame());
-  const [stageMode, setStageMode] = useState<StageMode>(loadMode);
+  const [stageMode] = useState<StageMode>(loadMode);
   const [muted, setMuted] = useState<boolean>(() => snapshot?.settings?.pet_muted ?? loadMuted());
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [showHint, setShowHint] = useState(true);
   const [restTip, setRestTip] = useState<string | null>(null);
   const restTipTimerRef = useRef<number | null>(null);
@@ -86,7 +84,6 @@ export function PetStageWindow() {
   const modeRef = useRef<StageMode>(stageMode);
   const clickThroughRef = useRef(clickThrough);
   const stageEvRef = useRef<StageEventPayload | null>(null);
-  const menuRef = useRef<{ x: number; y: number } | null>(null);
   const leaseRef = useRef(false);
   const dragRef = useRef<GrabInfo | null>(null);
   const lastTapRef = useRef(0);
@@ -115,7 +112,6 @@ export function PetStageWindow() {
   roamRef.current = petRoam;
   modeRef.current = stageMode;
   clickThroughRef.current = clickThrough;
-  menuRef.current = menu;
   if (audioRef.current) audioRef.current.muted = muted;
 
   // 暂态提示 5s 后淡出
@@ -247,12 +243,12 @@ export function PetStageWindow() {
       for (const s of eng.drainSounds()) audioRef.current?.play(s.kind, s.pan, s.strength);
       setFrame(eng.frame());
 
-      // 命中圆上报（物理屏幕坐标）；菜单展开时复用拖拽租约让整个窗口可点菜单
+      // 命中圆上报（物理屏幕坐标）；拖拽时复用租约让整个窗口可接收移动/抬起事件
       const hc = eng.hitCenter();
       const ox = ev?.work_x ?? 0;
       const oy = ev?.work_y ?? 0;
       const phys = { cx: ox + hc.x * dpr, cy: oy + hc.y * dpr, r: clickThroughRef.current ? 0 : PET_HIT_R * dpr };
-      const dragLease = leaseRef.current || menuRef.current !== null;
+      const dragLease = leaseRef.current;
       const lh = lastHitRef.current;
       const moved = Math.hypot(phys.cx - lh.cx, phys.cy - lh.cy) > 3;
       if (moved || phys.r !== lh.r || dragLease !== lh.drag || now - lh.t > 300) {
@@ -284,7 +280,7 @@ export function PetStageWindow() {
       dragRef.current = null;
       leaseRef.current = false;
       if (d?.dragging) engRef.current?.releaseDrag();
-      pushHitbox(menuRef.current !== null);
+      pushHitbox(false);
     };
     const onVis = () => {
       if (document.hidden) releaseLease();
@@ -301,27 +297,7 @@ export function PetStageWindow() {
     };
   }, [pushHitbox]);
 
-  const setModePersist = useCallback(
-    (m: StageMode) => {
-      setStageMode(m);
-      modeRef.current = m;
-      try {
-        localStorage.setItem(LS_MODE, m);
-      } catch {
-        /* ignore */
-      }
-      if (m === 'free') {
-        if (!roamRef.current) void updateSettings({ pet_roam: true });
-        // 即便是从「自由漫步」再次点选，也立刻起步，避免停在原地像没反应
-        engRef.current?.kickRoam();
-      }
-      if (m === 'perch' && !roamRef.current) void updateSettings({ pet_roam: true });
-    },
-    [updateSettings],
-  );
-
   const openPanelOrDashboard = useCallback((dashboard: boolean) => {
-    setMenu(null);
     void setWindowMode(dashboard ? 'dashboard' : 'panel');
   }, []);
 
@@ -343,12 +319,11 @@ export function PetStageWindow() {
   );
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    // 右键直接打开主面板（单击只负责逗豆奶），符合平时使用习惯
     if (e.button === 2) {
       e.preventDefault();
       e.stopPropagation();
-      const x = Math.min(Math.max(8, e.clientX), window.innerWidth - 196);
-      const y = Math.min(Math.max(8, e.clientY), window.innerHeight - 396);
-      setMenu({ x, y });
+      openPanelOrDashboard(false);
       return;
     }
     if (e.button !== 0 || clickThroughRef.current) return;
@@ -376,7 +351,6 @@ export function PetStageWindow() {
       stroked: false,
     };
     leaseRef.current = true;
-    setMenu(null);
     setShowHint(false);
     pushHitbox(true);
   };
@@ -410,7 +384,7 @@ export function PetStageWindow() {
     if (!d || e.pointerId !== d.pointerId) return;
     dragRef.current = null;
     leaseRef.current = false;
-    pushHitbox(menuRef.current !== null);
+    pushHitbox(false);
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
@@ -439,17 +413,6 @@ export function PetStageWindow() {
     if (audioRef.current) audioRef.current.muted = v;
   }, [snapshot?.settings?.pet_muted]);
 
-  const toggleMute = () => {
-    const next = !muted;
-    setMuted(next);
-    try {
-      localStorage.setItem(LS_MUTED, next ? '1' : '0');
-    } catch {
-      /* ignore */
-    }
-    if (audioRef.current) audioRef.current.muted = next;
-    void updateSettings({ pet_muted: next });
-  };
 
   const eng = engRef.current!;
   const aspectFlip = frame.flip && FLIPPABLE.has(frame.action);
@@ -473,11 +436,7 @@ export function PetStageWindow() {
     >
       <style>{`
         @keyframes pet-alert-ring { 0% { transform: translateX(-50%) scale(.82); opacity: .85 } 100% { transform: translateX(-50%) scale(1.55); opacity: 0 } }
-        @keyframes pet-menu-in { from { transform: translateY(6px) scale(.96); opacity: 0 } to { transform: none; opacity: 1 } }
-        .pet-stage-menu-btn { display:flex; align-items:center; gap:8px; width:100%; padding:7px 10px; border-radius:10px; border:1px solid transparent; background:transparent; color:rgb(var(--ink-rgb)); font-size:0.92rem; font-weight:600; text-align:left; cursor:pointer; transition: background .12s, border-color .12s; }
-        .pet-stage-menu-btn:hover { background: rgb(var(--ink-rgb) / .07); border-color: rgb(var(--ink-rgb) / .10); }
-        .pet-stage-menu-btn[data-active="true"] { background: rgb(var(--accent-rgb) / .16); border-color: rgb(var(--accent-rgb) / .35); color: rgb(var(--accent-rgb)); }
-        .pet-stage-menu-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; opacity: .55; flex: none; }
+
       `}</style>
 
       {/* 告警珊瑚色脉冲底圈（无文字气泡） */}
@@ -503,7 +462,7 @@ export function PetStageWindow() {
       <div
         role="button"
         aria-label={`豆奶桌宠 · ${PET_ACTIONS_META[frame.action].label}`}
-        title={`${pet.title} · 单击逗豆奶 · 双击打开分析台 · 右键菜单打开面板 · 拖动可抛掷`}
+        title={`${pet.title} · 单击逗豆奶 · 右键打开面板 · 双击打开分析台 · 拖动可抛掷`}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={(e) => endGrab(e)}
@@ -634,81 +593,8 @@ export function PetStageWindow() {
         }
       })}
 
-      {/* 右键磨砂菜单（打开时通过拖拽租约保持整个舞台可点，遮罩点击任意处关闭） */}
-      {menu && (
-        <div
-          style={{ position: 'fixed', inset: 0, pointerEvents: 'auto', background: 'transparent' }}
-          onPointerDown={(e) => {
-            e.stopPropagation();
-            setMenu(null);
-          }}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            setMenu(null);
-          }}
-        >
-          <div
-            onPointerDown={(e) => e.stopPropagation()}
-            style={{
-              position: 'absolute',
-              left: menu.x,
-              top: menu.y,
-              width: 188,
-              padding: 8,
-              borderRadius: 16,
-              background: 'rgb(var(--surface-rgb) / 0.86)',
-              backdropFilter: 'blur(18px) saturate(1.35)',
-              WebkitBackdropFilter: 'blur(18px) saturate(1.35)',
-              border: '1px solid rgb(var(--ink-rgb) / 0.10)',
-              boxShadow: '0 16px 40px rgba(0,0,0,.22), inset 0 1px 0 rgba(255,255,255,.55)',
-              animation: 'pet-menu-in .14s ease-out',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 1,
-            }}
-          >
-            <div style={{ padding: '4px 10px 6px', fontSize: '0.78rem', fontWeight: 700, letterSpacing: '.06em', opacity: 0.55 }}>豆奶 · 快捷菜单</div>
-            <button type="button" className="pet-stage-menu-btn" onClick={() => openPanelOrDashboard(false)}>
-              <span className="pet-stage-menu-dot" /> 打开面板
-            </button>
-            <button type="button" className="pet-stage-menu-btn" onClick={() => openPanelOrDashboard(true)}>
-              <span className="pet-stage-menu-dot" /> 打开分析台
-            </button>
-            <button type="button" className="pet-stage-menu-btn" data-active={stageMode === 'free'} onClick={() => { setModePersist('free'); setMenu(null); }}>
-              <span className="pet-stage-menu-dot" /> 自由漫步
-            </button>
-            <button type="button" className="pet-stage-menu-btn" data-active={stageMode === 'quiet'} onClick={() => { setModePersist('quiet'); setMenu(null); }}>
-              <span className="pet-stage-menu-dot" /> 安静陪伴
-            </button>
-            <button type="button" className="pet-stage-menu-btn" data-active={stageMode === 'perch'} onClick={() => { setModePersist('perch'); setMenu(null); }}>
-              <span className="pet-stage-menu-dot" /> 停靠豆包顶栏
-            </button>
-            <button type="button" className="pet-stage-menu-btn" onClick={() => { eng.cheer(); setMenu(null); }}>
-              <span className="pet-stage-menu-dot" /> 逗一下
-            </button>
-            <button type="button" className="pet-stage-menu-btn" onClick={() => { toggleMute(); setMenu(null); }}>
-              <span className="pet-stage-menu-dot" /> {muted ? '打开音效' : '静音'}
-            </button>
-            <button
-              type="button"
-              className="pet-stage-menu-btn"
-              data-active={clickThrough}
-              onClick={() => {
-                void updateSettings({ pet_click_through: !clickThrough });
-                setMenu(null);
-              }}
-            >
-              <span className="pet-stage-menu-dot" /> {clickThrough ? '关闭穿透（Alt+Shift+W）' : '开启穿透'}
-            </button>
-            <button type="button" className="pet-stage-menu-btn" onClick={() => { setMenu(null); void setWindowMode('pet_corner'); }}>
-              <span className="pet-stage-menu-dot" /> 切到角落小窗
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* 首次出现提示（5s 后消失，不抢焦点） */}
-      {showHint && !menu && (
+      {showHint && (
         <div
           style={{
             position: 'absolute',
@@ -728,7 +614,7 @@ export function PetStageWindow() {
             whiteSpace: 'nowrap',
           }}
         >
-          单击逗豆奶 · 右键菜单打开面板 · 拖动可抛掷 · 双击打开分析台
+          单击逗豆奶 · 右键打开面板 · 拖动可抛掷 · 双击打开分析台
         </div>
       )}
       {/* 久坐提醒气泡 */}
