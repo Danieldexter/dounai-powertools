@@ -29,6 +29,51 @@ const THEME_NAME: Record<string, string> = { warm: '暖瓷奶雾', porcelain: '�
 type RowDef = { key: string; label: string; hint?: string; kws: string; ctrl: ReactNode };
 type SectionDef = { title: string; icon: ReactNode; rows: RowDef[] };
 
+/** 滑块：拖动过程只更新本地显示，松手（或键盘调节结束）才提交一次，避免每滑一格就发一轮 save_settings + get_snapshot */
+function RateRange({ value, onCommit }: { value: number; onCommit: (v: number) => void }) {
+  const [draft, setDraft] = useState(value);
+  const draftRef = useRef(value);
+  const draggingRef = useRef(false);
+  useEffect(() => {
+    if (!draggingRef.current) {
+      setDraft(value);
+      draftRef.current = value;
+    }
+  }, [value]);
+  const commit = () => {
+    draggingRef.current = false;
+    const v = draftRef.current;
+    if (v !== value) onCommit(v / 100);
+  };
+  return (
+    <span className="row gap-5">
+      <input
+        type="range"
+        min={0}
+        max={95}
+        step={1}
+        value={draft}
+        onChange={(e) => {
+          const v = parseInt(e.target.value, 10);
+          draftRef.current = v;
+          setDraft(v);
+        }}
+        onPointerDown={() => {
+          draggingRef.current = true;
+        }}
+        onPointerUp={commit}
+        onKeyUp={commit}
+        onBlur={commit}
+        style={{ width: 92, accentColor: 'rgb(var(--jade-rgb))' }}
+        aria-label="参考缓存命中率"
+      />
+      <span className="mono tiny" style={{ width: 30, textAlign: 'right' }}>
+        {pct(draft, 0)}
+      </span>
+    </span>
+  );
+}
+
 function NumInput({
   value,
   onCommit,
@@ -339,23 +384,7 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
             key: 'cache_hit_rate',
             label: '参考缓存命中率',
             kws: '缓存 cache 命中率 比例 百分比 hit rate',
-            ctrl: (
-              <span className="row gap-5">
-                <input
-                  type="range"
-                  min={0}
-                  max={95}
-                  step={1}
-                  value={Math.round((s.cache_hit_rate ?? 0.68) * 100)}
-                  onChange={(e) => update({ cache_hit_rate: parseInt(e.target.value, 10) / 100 })}
-                  style={{ width: 92, accentColor: 'rgb(var(--jade-rgb))' }}
-                  aria-label="参考缓存命中率"
-                />
-                <span className="mono tiny" style={{ width: 30, textAlign: 'right' }}>
-                  {pct((s.cache_hit_rate ?? 0.68) * 100, 0)}
-                </span>
-              </span>
-            ),
+            ctrl: <RateRange value={Math.round((s.cache_hit_rate ?? 0.68) * 100)} onCommit={(v) => update({ cache_hit_rate: v })} />,
           },
           {
             key: 'model_override',

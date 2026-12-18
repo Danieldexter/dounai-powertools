@@ -49,7 +49,12 @@ export interface PetFrame {
   /** 物理像素？不，CSS px 舞台坐标；y 为脚底基线 */
   facing: 1 | -1;
   tilt: number;
-  flip: boolean;
+  /** 步态相位（walk / run 累加），驱动 SVG 骨架四肢交替摆动 */
+  phase: number;
+  /** 视线水平偏移 -1..1（光标相对桌宠） */
+  look: number;
+  /** 视线垂直偏移 -1..1（光标相对桌宠头部） */
+  lookY: number;
   /** 挤压弹簧标量 q：scaleX = 1+q，scaleY = 1-q */
   squash: number;
   bob: number;
@@ -95,6 +100,8 @@ export class PetEngine {
   dragging = false;
   tilt = 0;
   bob = 0;
+  look = 0;
+  lookY = 0;
   squash = 0;
   squashVel = 0;
   simTime = 0;
@@ -147,7 +154,6 @@ export class PetEngine {
   }
 
   frame(): PetFrame {
-    const flip = this.facing < 0;
     return {
       action: this.action,
       x: this.x,
@@ -156,7 +162,9 @@ export class PetEngine {
       vy: this.vy,
       facing: this.facing,
       tilt: this.tilt,
-      flip,
+      phase: this.phase,
+      look: this.look,
+      lookY: this.lookY,
       squash: this.squash,
       bob: this.bob,
       airborne: this.airborne,
@@ -445,6 +453,9 @@ export class PetEngine {
     const quietActivated = !prevCalm && nowCalm;
     this.lastInput = input;
     this.simTime += dt;
+    // 视线跟随光标（拖拽/腾空分支也持续更新，SVG 眼睛不会僵住）
+    this.look = clamp((input.cursorX - this.x) / 240, -1, 1);
+    this.lookY = clamp((input.cursorY - (this.y - 150)) / 220, -1, 1);
 
     // 舞台地面 / 豆包窗口顶栏栖息范围（全部为 CSS px）
     const baseGround = this.h - 6;
@@ -566,7 +577,7 @@ export class PetEngine {
     }
 
     const now = this.simTime;
-    const look = clamp((input.cursorX - this.x) / 240, -1, 1);
+    const look = this.look;
     this.bob = 0;
 
     switch (this.action) {
@@ -615,7 +626,8 @@ export class PetEngine {
         this.x += Math.sign(dx) * Math.min(Math.abs(dx), step);
         this.phase += dt * 16.5;
         this.bob = -Math.abs(Math.sin(this.phase)) * 9;
-        this.tilt = 7 + Math.sin(this.phase) * 2.5;
+        // 前倾必须跟随移动方向（向右跑前倾顺时针为正，向左跑要反向）
+        this.tilt = this.facing * (7 + Math.sin(this.phase) * 2.5);
         this.stepTimer -= dt;
         if (this.stepTimer <= 0) {
           this.stepTimer = 0.145;

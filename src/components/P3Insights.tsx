@@ -772,17 +772,20 @@ export function BattleReportModal({ snapshot, onClose }: { snapshot: SnapshotPay
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const [busy, setBusy] = useState<'copy' | 'download' | null>(null);
   const [copied, setCopied] = useState(false);
+  // onClose 每次父组件重渲染（快照推送）都是新函数；用 ref 保存，避免 effect 重跑把焦点反复抢回关闭按钮
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     closeRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
+  }, []);
   const copyCard = async () => {
     setBusy('copy');
     try {
@@ -938,17 +941,20 @@ export function CompareSessionsModal({ snapshot, selectedId, onClose }: { snapsh
   const right = sessions.find((s) => s.session === rightId) ?? null;
   const dl = details[leftId];
   const dr = details[rightId];
+  // 同 BattleReportModal：只挂一次 keydown/初始聚焦，避免快照推送导致父组件重渲染时抢走焦点（打断下拉选择）
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     closeRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
+  }, []);
   useEffect(() => {
     let alive = true;
     for (const id of [leftId, rightId]) {

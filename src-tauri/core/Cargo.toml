@@ -1,6 +1,6 @@
 [package]
 name = "dounai-core"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2021"
 description = "Doubao Powertools v2 core engine — local read-only collectors, SQLite/FTS5 history, billing, analyzers, exports, MCP stdio"
 

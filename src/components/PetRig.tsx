@@ -27,17 +27,18 @@ export function PetRig({
   return <div className={'pet-host ' + className} style={style} aria-hidden="true" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
-/** 30×30（可缩放）玻璃圆章：裁剪 pet_rig 头部区域映射当前情绪 */
+/** 30×30（可缩放）玻璃圆章：裁剪 pet_rig（viewBox 106 34 310 464）头部区域映射当前情绪 */
 export function PetAvatar({ mood = 'neutral', eyes = 'open', size = 30 }: { mood?: PetMood; eyes?: PetEyes; size?: number }) {
   const rawId = useId();
   const scopeId = 'petMini' + rawId.replace(/[^a-zA-Z0-9]/g, '');
-  const scale = (size * 0.98) / 154;
+  // 头部（含头发）在 512 坐标系里约 256 单位宽、中心 (256,176)，让圆章里露出整颗脑袋
+  const scale = (size * 0.98) / 256;
   const hostStyle: CSSProperties = {
     position: 'absolute',
-    width: 200 * scale,
-    height: 400 * scale,
-    left: size / 2 - 106.5 * scale,
-    top: size / 2 - 90 * scale,
+    width: 310 * scale,
+    height: 464 * scale,
+    left: size / 2 - (256 - 106) * scale,
+    top: size / 2 - (176 - 34) * scale,
     pointerEvents: 'none',
   };
   return (

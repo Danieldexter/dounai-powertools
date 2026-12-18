@@ -15,6 +15,8 @@ export type DashView = 'overview' | 'sessions' | 'projects' | 'search' | 'anomal
 export type TurnFilter = 'all' | 'anomaly' | 'loop' | 'compress';
 
 let toastSeq = 1;
+/** 设置保存序号：连续快速点击时只采用最后一次请求的回包，避免旧快照覆盖新状态 */
+let settingsSeq = 0;
 
 interface PowertoolsState {
   snapshot: SnapshotPayload | null;
@@ -173,22 +175,24 @@ export const usePowertoolsStore = create<PowertoolsState>((set, get) => ({
   setDashSession: (s) => set({ dashSession: s }),
 
   updateSettings: async (patch) => {
+    const seq = ++settingsSeq;
     try {
       const settings = await api.saveSettings(patch);
+      if (patch.always_on_top !== undefined) {
+        await api.setAlwaysOnTop(Boolean(patch.always_on_top));
+      }
+      if (seq !== settingsSeq) return;
       const snap = get().snapshot;
       if (snap) get().applySnapshot({ ...snap, settings });
       // 拉取最新快照（预算/计费联动字段由后端重算）
       try {
         const fresh = await api.getSnapshot();
-        get().applySnapshot(fresh);
+        if (seq === settingsSeq) get().applySnapshot(fresh);
       } catch {
         /* ignore */
       }
-      if (patch.always_on_top !== undefined) {
-        await api.setAlwaysOnTop(Boolean(patch.always_on_top));
-      }
     } catch (e) {
-      get().toast('error', '保存设置失败：' + (e instanceof Error ? e.message : String(e)));
+      if (seq === settingsSeq) get().toast('error', '保存设置失败：' + (e instanceof Error ? e.message : String(e)));
     }
   },
 

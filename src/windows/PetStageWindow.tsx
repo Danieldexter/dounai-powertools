@@ -1,15 +1,17 @@
-// 全屏桌宠舞台（#/pet-stage）：60fps 物理/行为引擎 + 3D 盲盒姿态资产 + 粒子/合成音效 +
+// 全屏桌宠舞台（#/pet-stage）：60fps 物理/行为引擎 + 内联 SVG 骨架动图 + 粒子/合成音效 +
 // 动态穿透命中圆上报 + 磨砂右键菜单。窗口本身由 Rust pet_stage.rs 维护为无焦点全屏透明层。
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { isTauri, setWindowMode } from '../lib/api';
+import { buildPetSvg } from '../lib/pet';
 import { derivePetState } from '../components/PetRig';
 import type { PetMood } from '../lib/pet';
 import { usePowertoolsStore } from '../store/usePowertoolsStore';
-import { FLIPPABLE, PET_ACTIONS_META, PET_ART, PET_HIT_R, PET_SIZE } from '../pet/assets';
+import { PET_ACTIONS_META, PET_BOX_H, PET_BOX_W, PET_HIT_OFFSET_Y, PET_HIT_RX, PET_HIT_RY, PET_RIG_FEET_INSET } from '../pet/assets';
 import { PetAudio } from '../pet/audio';
 import { PetEngine, type PetFrame, type StageInput, type StageMode } from '../pet/engine';
+import { PetRigDriver } from '../pet/rigPose';
 
 interface StageEventPayload {
   cursor_x: number;
@@ -85,13 +87,21 @@ export function PetStageWindow() {
   const clickThroughRef = useRef(clickThrough);
   const stageEvRef = useRef<StageEventPayload | null>(null);
   const leaseRef = useRef(false);
+  const leaseStartRef = useRef(0);
   const dragRef = useRef<GrabInfo | null>(null);
   const lastTapRef = useRef(0);
   const lastMouseRef = useRef({ x: window.innerWidth * 0.7, y: window.innerHeight * 0.6 });
-  const lastHitRef = useRef({ cx: -99999, cy: -99999, r: -1, drag: false, t: 0 });
+  const lastHitRef = useRef({ cx: -99999, cy: -99999, rx: -1, ry: -1, drag: false, t: 0 });
   const lastSizeRef = useRef({ w: window.innerWidth, h: window.innerHeight });
 
-  /** 立即向 Rust 上报命中圆/拖拽租约（含工作区原点偏移；心跳由主循环 ≤300ms 刷新一次） */
+  // SVG 骨架：一次注入，60fps 由 PetRigDriver 直接改 CSS 变量与 data 属性（不重建 DOM）
+  const rigHtml = useMemo(() => buildPetSvg('petStageRig'), []);
+  const rigHostRef = useRef<HTMLDivElement | null>(null);
+  const rigSvgRef = useRef<SVGSVGElement | null>(null);
+  const rigDriverRef = useRef<PetRigDriver | null>(null);
+  if (!rigDriverRef.current) rigDriverRef.current = new PetRigDriver();
+
+  /** 立即向 Rust 上报命中椭圆/拖拽租约（含工作区原点偏移；心跳由主循环 ≤300ms 刷新一次） */
   const pushHitbox = useCallback((dragging: boolean) => {
     if (!isTauri) return;
     const hc = engRef.current!.hitCenter();
@@ -99,10 +109,12 @@ export function PetStageWindow() {
     const ev = stageEvRef.current;
     const ox = ev?.work_x ?? 0;
     const oy = ev?.work_y ?? 0;
+    const off = clickThroughRef.current;
     void invoke('pet_stage_hitbox', {
       cx: ox + hc.x * dpr,
       cy: oy + hc.y * dpr,
-      r: clickThroughRef.current ? 0 : PET_HIT_R * dpr,
+      rx: off ? 0 : PET_HIT_RX * dpr,
+      ry: off ? 0 : PET_HIT_RY * dpr,
       dragging,
     }).catch(() => {});
   }, []);
@@ -241,27 +253,40 @@ export function PetStageWindow() {
       };
       eng.update(dt, input);
       for (const s of eng.drainSounds()) audioRef.current?.play(s.kind, s.pan, s.strength);
-      setFrame(eng.frame());
+      const fr = eng.frame();
+      setFrame(fr);
+      const rigSvg = rigSvgRef.current ?? (rigSvgRef.current = rigHostRef.current?.querySelector('svg') ?? null);
+      if (rigSvg) rigDriverRef.current!.update(rigSvg, fr, moodRef.current, now / 1000);
 
-      // 命中圆上报（物理屏幕坐标）；拖拽时复用租约让整个窗口可接收移动/抬起事件
+      // 兜底：租约单次按下最长 30s（正常情况下 Rust 侧会在鼠标左键松开时立即作废租约）
+      if (leaseRef.current && now - leaseStartRef.current > 30000) {
+        dragRef.current = null;
+        leaseRef.current = false;
+        leaseStartRef.current = 0;
+        eng.releaseDrag();
+        pushHitbox(false);
+      }
+
+      // 命中椭圆上报（物理屏幕坐标）；拖拽时复用租约让整个窗口可接收移动/抬起事件
       const hc = eng.hitCenter();
       const ox = ev?.work_x ?? 0;
       const oy = ev?.work_y ?? 0;
-      const phys = { cx: ox + hc.x * dpr, cy: oy + hc.y * dpr, r: clickThroughRef.current ? 0 : PET_HIT_R * dpr };
+      const off = clickThroughRef.current;
+      const phys = { cx: ox + hc.x * dpr, cy: oy + hc.y * dpr, rx: off ? 0 : PET_HIT_RX * dpr, ry: off ? 0 : PET_HIT_RY * dpr };
       const dragLease = leaseRef.current;
       const lh = lastHitRef.current;
       const moved = Math.hypot(phys.cx - lh.cx, phys.cy - lh.cy) > 3;
-      if (moved || phys.r !== lh.r || dragLease !== lh.drag || now - lh.t > 300) {
+      if (moved || phys.rx !== lh.rx || phys.ry !== lh.ry || dragLease !== lh.drag || now - lh.t > 300) {
         lastHitRef.current = { ...phys, drag: dragLease, t: now };
         if (isTauri) {
-          void invoke('pet_stage_hitbox', { cx: phys.cx, cy: phys.cy, r: phys.r, dragging: dragLease }).catch(() => {});
+          void invoke('pet_stage_hitbox', { cx: phys.cx, cy: phys.cy, rx: phys.rx, ry: phys.ry, dragging: dragLease }).catch(() => {});
         }
       }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, []);
+  }, [pushHitbox]);
 
   // 舞台重新可见时立刻起步，避免切回来第一眼停在原地
   useEffect(() => {
@@ -272,27 +297,40 @@ export function PetStageWindow() {
     return () => document.removeEventListener('visibilitychange', onVis);
   }, []);
 
-  // 兜底释放指针租约：指针抬起漏事件 / 窗口失焦 / 隐藏时，绝不让全屏舞台停留在可拦截状态
+  // 兜底释放指针租约：指针抬起漏事件 / 失去捕获 / 移动时按键已松开 / 窗口失焦 / 隐藏时，
+  // 绝不让全屏舞台停留在可拦截状态
   useEffect(() => {
     const releaseLease = () => {
       const d = dragRef.current;
       if (!d && !leaseRef.current) return;
       dragRef.current = null;
       leaseRef.current = false;
+      leaseStartRef.current = 0;
       if (d?.dragging) engRef.current?.releaseDrag();
       pushHitbox(false);
     };
     const onVis = () => {
       if (document.hidden) releaseLease();
     };
+    // 指针捕获被系统夺走（拖到任务栏/其它窗口松手等场景常伴随它）时也要释放
+    const onLostCapture = () => releaseLease();
+    // 鼠标移到窗口内但按键已全部松开（pointerup 丢失时的补救信号）
+    const onMoveCheck = (e: PointerEvent) => {
+      if (leaseRef.current && e.buttons === 0) releaseLease();
+    };
+    // 注意用冒泡阶段：要排在宠物元素上的 React onPointerUp（endGrab）之后，避免抢先把 dragRef 清掉导致点击失效
     window.addEventListener('pointerup', releaseLease);
     window.addEventListener('pointercancel', releaseLease);
     window.addEventListener('blur', releaseLease);
+    window.addEventListener('pointermove', onMoveCheck, true);
+    document.addEventListener('lostpointercapture', onLostCapture, true);
     document.addEventListener('visibilitychange', onVis);
     return () => {
       window.removeEventListener('pointerup', releaseLease);
       window.removeEventListener('pointercancel', releaseLease);
       window.removeEventListener('blur', releaseLease);
+      window.removeEventListener('pointermove', onMoveCheck, true);
+      document.removeEventListener('lostpointercapture', onLostCapture, true);
       document.removeEventListener('visibilitychange', onVis);
     };
   }, [pushHitbox]);
@@ -329,11 +367,12 @@ export function PetStageWindow() {
     if (e.button !== 0 || clickThroughRef.current) return;
     const eng = engRef.current!;
     const f = eng.frame();
-    const localY = e.clientY - (f.y - PET_SIZE);
+    const localY = e.clientY - (f.y - PET_BOX_H);
     const localX = Math.abs(e.clientX - f.x);
     let region: GrabInfo['region'] = 'body';
-    if (localY < 92 && localX < 84) region = 'head';
-    else if (localY >= 96 && localY < 176 && localX < 62) region = 'belly';
+    // 贴合 3D 贴图骨架（盒 148×220）：头部约在盒内 y 13~128px、肚皮约 y 136~194px
+    if (localY < 124 && localX < 60) region = 'head';
+    else if (localY >= 132 && localY < 198 && localX < 48) region = 'belly';
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -351,6 +390,7 @@ export function PetStageWindow() {
       stroked: false,
     };
     leaseRef.current = true;
+    leaseStartRef.current = performance.now();
     setShowHint(false);
     pushHitbox(true);
   };
@@ -384,6 +424,7 @@ export function PetStageWindow() {
     if (!d || e.pointerId !== d.pointerId) return;
     dragRef.current = null;
     leaseRef.current = false;
+    leaseStartRef.current = 0;
     pushHitbox(false);
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
@@ -415,8 +456,7 @@ export function PetStageWindow() {
 
 
   const eng = engRef.current!;
-  const aspectFlip = frame.flip && FLIPPABLE.has(frame.action);
-  const scaleX = (1 + frame.squash) * (aspectFlip ? -1 : 1);
+  const scaleX = 1 + frame.squash;
   const scaleY = 1 - frame.squash;
   const airLift = Math.max(0, frame.groundY - frame.y);
   const shadowScale = Math.max(0.45, 1 - Math.min(0.55, airLift / 420));
@@ -436,7 +476,8 @@ export function PetStageWindow() {
     >
       <style>{`
         @keyframes pet-alert-ring { 0% { transform: translateX(-50%) scale(.82); opacity: .85 } 100% { transform: translateX(-50%) scale(1.55); opacity: 0 } }
-
+        /* SVG 画布底部有少量留白，整体下移让脚底落在地面基线 y；角色朝右为正方向，走路/跑步不再镜像 */
+        #petStageRig { transform: translateY(${PET_RIG_FEET_INSET}px); }
       `}</style>
 
       {/* 告警珊瑚色脉冲底圈（无文字气泡） */}
@@ -460,24 +501,14 @@ export function PetStageWindow() {
 
       {/* 豆奶本体：脚底坐标 (x, y) 对齐任务栏上沿 / 豆包窗口顶缘 */}
       <div
-        role="button"
-        aria-label={`豆奶桌宠 · ${PET_ACTIONS_META[frame.action].label}`}
-        title={`${pet.title} · 单击逗豆奶 · 右键打开面板 · 双击打开分析台 · 拖动可抛掷`}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={(e) => endGrab(e)}
-        onPointerCancel={(e) => endGrab(e, true)}
-        onContextMenu={(e) => e.preventDefault()}
         style={{
           position: 'absolute',
           left: 0,
           top: 0,
-          width: PET_SIZE,
-          height: PET_SIZE,
+          width: PET_BOX_W,
+          height: PET_BOX_H,
           transform: `translate3d(${frame.x}px, ${frame.y}px, 0) translate(-50%, -100%)`,
-          pointerEvents: clickThrough ? 'none' : 'auto',
-          cursor: frame.dragging ? 'grabbing' : 'grab',
-          touchAction: 'none',
+          pointerEvents: 'none',
           willChange: 'transform',
         }}
       >
@@ -486,9 +517,9 @@ export function PetStageWindow() {
           style={{
             position: 'absolute',
             left: '50%',
-            bottom: -2,
-            width: 122,
-            height: 26,
+            bottom: 0,
+            width: 108,
+            height: 24,
             transform: `translateX(-50%) scale(${shadowScale})`,
             background: 'radial-gradient(ellipse at center, rgba(46,30,12,.30) 0%, rgba(46,30,12,.14) 42%, rgba(46,30,12,0) 72%)',
             filter: 'blur(2px)',
@@ -497,22 +528,48 @@ export function PetStageWindow() {
             pointerEvents: 'none',
           }}
         />
-        <img
-          src={PET_ART[frame.action]}
-          alt=""
-          draggable={false}
+        {/* SVG 骨架动图：骨架摆动由引擎每帧写入 CSS 变量（--arm-l/--leg-l/--gaze-x 等） */}
+        <div
+          ref={rigHostRef}
+          className="pet-host"
+          aria-hidden="true"
           style={{
             position: 'absolute',
             left: 0,
-            bottom: 0,
-            width: PET_SIZE,
-            height: PET_SIZE,
-            objectFit: 'contain',
-            transformOrigin: '50% 94%',
+            top: 0,
+            width: PET_BOX_W,
+            height: PET_BOX_H,
+            transformOrigin: '50% 97.4%',
             transform: `translateY(${frame.bob}px) rotate(${frame.tilt}deg) scale(${scaleX}, ${scaleY})`,
-            filter: isPanic ? 'drop-shadow(0 0 12px rgba(248,113,113,.38)) drop-shadow(0 10px 10px rgba(40,24,8,.18))' : 'drop-shadow(0 10px 10px rgba(40,24,8,.22)) saturate(1.04)',
+            filter: isPanic
+              ? 'drop-shadow(0 0 12px rgba(248,113,113,.38)) drop-shadow(0 8px 8px rgba(40,24,8,.18))'
+              : 'drop-shadow(0 8px 8px rgba(40,24,8,.20)) saturate(1.03)',
             pointerEvents: 'none',
             willChange: 'transform',
+          }}
+          dangerouslySetInnerHTML={{ __html: rigHtml }}
+        />
+        {/* 命中椭圆：与 Rust 侧 hitbox 椭圆完全重合（中心 = hitCenter），不再有透明死区或误触框 */}
+        <div
+          role="button"
+          aria-label={`豆奶桌宠 · ${PET_ACTIONS_META[frame.action].label}`}
+          title={`${pet.title} · 单击逗豆奶 · 右键打开面板 · 双击打开分析台 · 拖动可抛掷`}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={(e) => endGrab(e)}
+          onPointerCancel={(e) => endGrab(e, true)}
+          onContextMenu={(e) => e.preventDefault()}
+          style={{
+            position: 'absolute',
+            left: PET_BOX_W / 2,
+            top: PET_BOX_H - PET_HIT_OFFSET_Y,
+            width: PET_HIT_RX * 2,
+            height: PET_HIT_RY * 2,
+            transform: 'translate(-50%, -50%)',
+            borderRadius: '50%',
+            pointerEvents: clickThrough ? 'none' : 'auto',
+            cursor: frame.dragging ? 'grabbing' : 'grab',
+            touchAction: 'none',
           }}
         />
       </div>

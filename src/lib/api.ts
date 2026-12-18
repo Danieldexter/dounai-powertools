@@ -106,12 +106,8 @@ export async function getAgentDetail(sessionId: string, agentId?: string): Promi
 
 export async function searchHistory(query: string, sessionId?: string, limit = 30): Promise<SearchHit[]> {
   if (isTauri) {
-    // 后端无完整索引时先做一次非强制刷新（增量很快），再检索
-    try {
-      await invoke<SnapshotPayload>('refresh_snapshot', { chatTitle: null });
-    } catch {
-      /* ignore */
-    }
+    // 直接查后端已建好的索引：后台线程会在会话文件变化时增量刷新，这里不能再强制全量刷新，
+    // 否则全局搜索 / 命令面板每敲一次字都会持引擎锁做全量扫描，其它 UI 操作全被排队卡住。
     return invoke<SearchHit[]>('search_history', { query, sessionId: sessionId ?? null, limit });
   }
   return demoSearch(query, sessionId, limit);

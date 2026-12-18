@@ -542,7 +542,8 @@ mark.hl {
   display: block;
   overflow: visible;
 }
-/* 桌宠待机呼吸 / 轻微摆动，避免看起来像静止卡住 */
+/* 桌宠待机呼吸 / 轻微摆动，避免看起来像静止卡住
+   （SVG 内部四肢由 PetRigDriver 写 CSS 变量驱动，这里只做整个宿主的轻微浮动，不能覆盖内部 transform） */
 @keyframes pet-idle-bob {
   0%,
   100% {
@@ -552,38 +553,12 @@ mark.hl {
     transform: translateY(-4px) rotate(-1.4deg) scale(1.015);
   }
 }
-@keyframes pet-arm-wave-l {
-  0%,
-  100% {
-    transform: rotate(0deg);
-  }
-  50% {
-    transform: rotate(7deg);
-  }
-}
-@keyframes pet-arm-wave-r {
-  0%,
-  100% {
-    transform: rotate(0deg);
-  }
-  50% {
-    transform: rotate(-7deg);
-  }
-}
 .pet-idle-bob {
-  transform-origin: 50% 92%;
+  transform-origin: 50% 96%;
   animation: pet-idle-bob 3.4s ease-in-out infinite;
 }
-.pet-idle-bob .pet-arm-l {
-  animation: pet-arm-wave-l 2.8s ease-in-out infinite;
-}
-.pet-idle-bob .pet-arm-r {
-  animation: pet-arm-wave-r 2.8s ease-in-out infinite 0.25s;
-}
 @media (prefers-reduced-motion: reduce) {
-  .pet-idle-bob,
-  .pet-idle-bob .pet-arm-l,
-  .pet-idle-bob .pet-arm-r {
+  .pet-idle-bob {
     animation: none;
   }
 }

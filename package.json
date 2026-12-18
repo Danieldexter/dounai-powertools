@@ -1,7 +1,7 @@
 {
   "name": "dounai-powertools",
   "private": true,
-  "version": "2.1.0",
+  "version": "2.2.0",
   "type": "module",
   "description": "Doubao Powertools v2 — 豆包工作本地用量 / 上下文监控桌面端（Tauri v2 + React 19 + Tailwind v4）",
   "scripts": {

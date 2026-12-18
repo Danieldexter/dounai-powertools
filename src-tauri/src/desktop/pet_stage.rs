@@ -16,15 +16,17 @@ use tauri::{AppHandle, Emitter, Manager};
 struct HitState {
     cx: f64,
     cy: f64,
-    r: f64,
+    rx: f64,
+    ry: f64,
     dragging: bool,
+    lease_started: Option<Instant>,
     manual_through: bool,
     updated_at: Option<Instant>,
 }
 
 impl Default for HitState {
     fn default() -> Self {
-        Self { cx: 0.0, cy: 0.0, r: 0.0, dragging: false, manual_through: false, updated_at: None }
+        Self { cx: 0.0, cy: 0.0, rx: 0.0, ry: 0.0, dragging: false, lease_started: None, manual_through: false, updated_at: None }
     }
 }
 
@@ -34,15 +36,45 @@ fn hit() -> &'static Mutex<HitState> {
     HIT.get_or_init(|| Mutex::new(HitState::default()))
 }
 
-/// 前端上报命中圆（物理像素）与拖拽锁定；r<=0 表示暂时不需要点击。
-pub fn update_hitbox(cx: f64, cy: f64, r: f64, dragging: bool) {
+/// 前端上报命中椭圆（物理像素，中心 cx/cy + 半径 rx/ry）与拖拽锁定；rx/ry<=0 表示暂时不需要点击。
+pub fn update_hitbox(cx: f64, cy: f64, rx: f64, ry: f64, dragging: bool) {
     if let Ok(mut s) = hit().lock() {
+        let now = Instant::now();
         s.cx = cx;
         s.cy = cy;
-        s.r = if r.is_finite() && r > 0.0 { r } else { 0.0 };
+        s.rx = if rx.is_finite() && rx > 0.0 { rx } else { 0.0 };
+        s.ry = if ry.is_finite() && ry > 0.0 { ry } else { 0.0 };
+        if dragging && !s.dragging {
+            s.lease_started = Some(now);
+        } else if !dragging {
+            s.lease_started = None;
+        }
         s.dragging = dragging;
-        s.updated_at = Some(Instant::now());
+        s.updated_at = Some(now);
     }
+}
+
+/// 光标（物理像素）是否落在命中椭圆内。纯函数，便于单测。
+fn cursor_in_hit(st: &HitState, x: i32, y: i32) -> bool {
+    if st.rx <= 2.0 || st.ry <= 2.0 {
+        return false;
+    }
+    let dx = (x as f64 - st.cx) / st.rx;
+    let dy = (y as f64 - st.cy) / st.ry;
+    dx * dx + dy * dy <= 1.0
+}
+
+/// 拖拽租约是否仍然有效：心跳够新、且鼠标主键物理上仍处于按下状态。
+/// 只信前端心跳是不够的——前端一旦漏掉 pointerup（松手在任务栏/窗口外、指针捕获失效等），
+/// 主循环会不断续约，让全屏置顶窗口永久不穿透、整块工作区都点不了；
+/// 用 GetAsyncKeyState 校验物理按键，松开即立刻作废租约（租约硬上限兜底）。
+fn lease_active(st: &HitState, now: Instant, key_down: bool) -> bool {
+    let fresh = st.updated_at.map(|t| now.saturating_duration_since(t) < Duration::from_millis(900)).unwrap_or(false);
+    let under_cap = st
+        .lease_started
+        .map(|t| now.saturating_duration_since(t) < Duration::from_secs(30))
+        .unwrap_or(true);
+    st.dragging && fresh && under_cap && key_down
 }
 
 /// 设置里的「桌宠点击穿透」或 Alt+Shift+W：强制全穿透（r 仍上报但被 Rust 忽略）。
@@ -69,6 +101,7 @@ pub struct StageEvent {
 #[cfg(target_os = "windows")]
 mod win {
     use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::*;
 
     pub const EX_LAYERED: u32 = 0x0008_0000;
@@ -106,6 +139,16 @@ mod win {
             let _ = GetCursorPos(&mut p);
         }
         p
+    }
+
+    /// 鼠标主键（左键，或左右键互换时的右键）物理上是否仍按着。
+    /// 不依赖前端 pointerup 事件，用来在指针抬起漏事件时立刻作废拖拽租约，防止全屏舞台一直拦截点击。
+    pub fn primary_button_down() -> bool {
+        unsafe {
+            let l = (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16) & 0x8000 != 0;
+            let r = (GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16) & 0x8000 != 0;
+            l || r
+        }
     }
 
     pub fn ex_style(hwnd: HWND) -> u32 {
@@ -242,17 +285,17 @@ mod win {
             let title = window_text(fg).to_lowercase();
             let class_l = class.to_lowercase();
             let hay = format!("{title} {class_l}");
+            // 只认真正的截图 / 截屏浮层，不再把微信、QQ 等聊天主窗口算进来：
+            // 英文版微信大窗口会被误判成截图工具而让桌宠整体退让，表现为怎么点桌宠都没反应。
             let capture = [
                 "snipaste",
                 "pixpin",
                 "snippingtool",
                 "screensketch",
                 "screenclippinghost",
-                "wechat",
-                "weixin",
-                "wxwork",
-                "qq.exe",
-                "tim.exe",
+                "screenclip",
+                "screenshot",
+                "截图",
             ]
             .iter()
             .any(|k| hay.contains(k));
@@ -361,8 +404,10 @@ pub fn hide(app: &AppHandle) {
     if let Ok(mut s) = hit().lock() {
         s.cx = 0.0;
         s.cy = 0.0;
-        s.r = 0.0;
+        s.rx = 0.0;
+        s.ry = 0.0;
         s.dragging = false;
+        s.lease_started = None;
     }
 }
 
@@ -374,7 +419,6 @@ pub fn spawn_monitor(app: AppHandle) {
         let mut yielded_prev = false;
         let mut last_cursor = (i32::MIN, i32::MIN);
         let mut last_emit = Instant::now();
-        let mut last_doubao: Option<[i32; 4]> = None;
         let mut last_wa: RECT = RECT::default();
         loop {
             // 60Hz 检查光标，缩短从“移出桌宠”到恢复穿透的延迟，避免吞掉下一个点击
@@ -389,24 +433,16 @@ pub fn spawn_monitor(app: AppHandle) {
             }
             let wa = win::work_area();
             let cur = win::cursor();
+            let now = Instant::now();
             let st = hit().lock().map(|g| *g).unwrap_or_default();
             let yielded = win::foreground_yields(hwnd);
             let manual = st.manual_through;
-            let inside = st.r > 2.0
-                && !manual
-                && !yielded
-                && {
-                    let dx = cur.x as f64 - st.cx;
-                    let dy = cur.y as f64 - st.cy;
-                    dx * dx + dy * dy <= st.r * st.r
-                };
-            // 拖拽 / 右键菜单租约带心跳（前端主循环 ≤300ms 刷新一次）；
-            // 超过 900ms 没刷新（IPC 丢失、窗口卡死、指针抬起漏事件）就自动失效，避免全屏舞台永久挡住点击。
-            let lease_fresh = st
-                .updated_at
-                .map(|t| t.elapsed() < Duration::from_millis(900))
-                .unwrap_or(false);
-            let dragging = st.dragging && lease_fresh;
+            let inside = !manual && !yielded && cursor_in_hit(&st, cur.x, cur.y);
+            // 拖拽租约带心跳（前端主循环 ≤300ms 刷新一次），并同时要求：
+            // 1) 心跳够新（900ms 内），防 IPC 丢失 / 窗口卡死；
+            // 2) 鼠标主键物理上仍按着，防 pointerup 漏事件后前端心跳无限续约；
+            // 3) 单次按下最长 30s，兜底防极端情况。
+            let dragging = lease_active(&st, now, win::primary_button_down());
             let want = !manual && !yielded && (inside || dragging);
             let ex = win::ex_style(hwnd);
             let top_bit = ex & win::EX_TOPMOST;
@@ -439,14 +475,14 @@ pub fn spawn_monitor(app: AppHandle) {
                     win::set_ex_style(hwnd, win::ex_style(hwnd) | win::EX_TOPMOST);
                 }
             }
-            let now = Instant::now();
             let moved = last_cursor != (cur.x, cur.y);
             let wa_changed = last_wa != wa;
-            let doubao = win::doubao_rect();
-            if moved || wa_changed || doubao != last_doubao || now.duration_since(last_emit) > Duration::from_millis(200) {
+            let due = moved || wa_changed || now.saturating_duration_since(last_emit) > Duration::from_millis(200);
+            if due {
+                // 只有真要发事件时才枚举窗口找豆包矩形，避免 60Hz 全量 EnumWindows 空转
+                let doubao = win::doubao_rect();
                 last_cursor = (cur.x, cur.y);
                 last_wa = wa;
-                last_doubao = doubao;
                 last_emit = now;
                 let ev = StageEvent {
                     cursor_x: cur.x,
@@ -466,4 +502,43 @@ pub fn spawn_monitor(app: AppHandle) {
     });
     #[cfg(not(target_os = "windows"))]
     let _ = app;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hit_uses_ellipse_not_circle() {
+        let s = HitState { cx: 1000.0, cy: 800.0, rx: 140.0, ry: 176.0, ..Default::default() };
+        assert!(cursor_in_hit(&s, 1000, 800));
+        assert!(cursor_in_hit(&s, 1130, 800));
+        assert!(cursor_in_hit(&s, 1000, 970));
+        // 旧命中圆（半径 168）里会误吞的区域，现在必须判为未命中
+        assert!(!cursor_in_hit(&s, 1160, 800));
+        assert!(!cursor_in_hit(&s, 1000, 980));
+        assert!(!cursor_in_hit(&s, 1100, 940));
+        // rx/ry=0 表示暂时不需要点击（穿透）
+        let z = HitState::default();
+        assert!(!cursor_in_hit(&z, 0, 0));
+    }
+
+    #[test]
+    fn lease_requires_key_down_fresh_heartbeat_and_cap() {
+        let now = Instant::now();
+        let mut s = HitState { dragging: true, updated_at: Some(now), lease_started: Some(now), ..Default::default() };
+        assert!(lease_active(&s, now, true));
+        // 前端心跳还在续，但鼠标已抬起 → 必须立刻作废（防止全屏舞台永久挡住点击）
+        assert!(!lease_active(&s, now, false));
+        // 心跳过期 → 失效
+        assert!(!lease_active(&s, now + Duration::from_millis(1200), true));
+        // 心跳一直续也绕不过单次按下 30s 硬上限
+        let late = now + Duration::from_secs(31);
+        s.updated_at = Some(late);
+        assert!(!lease_active(&s, late, true));
+        // 未处于拖拽状态
+        s.dragging = false;
+        s.updated_at = Some(now);
+        assert!(!lease_active(&s, now, true));
+    }
 }

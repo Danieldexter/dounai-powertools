@@ -193,15 +193,22 @@ pub async fn set_always_on_top(app: AppHandle, on: bool) -> Result<(), String> {
     windows::set_floats_always_on_top(&app, on)
 }
 
-/// 全屏桌宠舞台：前端上报命中圆（物理像素）与拖拽锁定，Rust 侧 30Hz 光标轮询据此切换点击穿透。
+/// 全屏桌宠舞台：前端上报命中椭圆（物理像素）与拖拽锁定，Rust 侧 60Hz 光标轮询据此切换点击穿透。
 #[tauri::command]
-pub fn pet_stage_hitbox(cx: f64, cy: f64, r: f64, dragging: bool) {
-    crate::desktop::pet_stage::update_hitbox(cx, cy, r, dragging);
+pub fn pet_stage_hitbox(cx: f64, cy: f64, rx: f64, ry: f64, dragging: bool) {
+    crate::desktop::pet_stage::update_hitbox(cx, cy, rx, ry, dragging);
 }
 
 /// 保存今日战报卡 PNG：优先写入用户 Downloads，目录不存在则落到本工具 exports 目录。
+/// 文件可能很大，放到阻塞线程池写盘，避免卡住主线程 / 异步运行时。
 #[tauri::command]
-pub fn save_battle_card(png: Vec<u8>, filename: String) -> Result<String, String> {
+pub async fn save_battle_card(png: Vec<u8>, filename: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || save_battle_card_sync(png, filename))
+        .await
+        .map_err(|e| format!("保存战报图任务失败：{e}"))?
+}
+
+fn save_battle_card_sync(png: Vec<u8>, filename: String) -> Result<String, String> {
     if png.is_empty() {
         return Err("战报图内容为空".into());
     }

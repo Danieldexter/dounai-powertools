@@ -17,4 +17,4 @@ pub mod storage;
 pub mod types;
 pub mod util;
 
-pub const VERSION: &str = "2.1.0";
+pub const VERSION: &str = "2.2.0";

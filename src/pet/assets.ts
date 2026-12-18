@@ -1,16 +1,5 @@
-// 3D 盲盒风豆奶动作资产（路线 B：统一机位透明 PNG，逐动作静态姿态 + 60fps 物理/粒子/挤压叠加）
-import idle from '../../assets/pet/3d/idle.png';
-import walk from '../../assets/pet/3d/walk.png';
-import run from '../../assets/pet/3d/run.png';
-import sleep from '../../assets/pet/3d/sleep.png';
-import drag from '../../assets/pet/3d/drag.png';
-import blush from '../../assets/pet/3d/blush.png';
-import pout from '../../assets/pet/3d/pout.png';
-import think from '../../assets/pet/3d/think.png';
-import work from '../../assets/pet/3d/work.png';
-import thumb from '../../assets/pet/3d/thumb.png';
-import panic from '../../assets/pet/3d/panic.png';
-
+// 桌宠资产常量：舞台豆奶使用 2.5D 贴图骨架动图（assets/pet/svg/pet_rig.svg 由 build_pet_rig3d.py
+// 从 3D 盲盒贴图切件生成，由引擎 60fps 驱动骨骼变量）；战报卡仍直接引用 assets/pet/3d/idle.png。
 export type PetAction =
   | 'idle'
   | 'walk'
@@ -29,28 +18,6 @@ export type PetAction =
   | 'thumb'
   | 'panic';
 
-export const PET_ART: Record<PetAction, string> = {
-  idle,
-  walk,
-  run,
-  skid: run,
-  jump: idle,
-  sit: sleep,
-  sleep,
-  wake: blush,
-  drag,
-  dizzy: sleep,
-  blush,
-  pout,
-  think,
-  work,
-  thumb,
-  panic,
-};
-
-/** 朝右绘制、可按移动方向镜像的动作；正面姿态保持不镜像 */
-export const FLIPPABLE: ReadonlySet<PetAction> = new Set<PetAction>(['walk', 'run', 'skid']);
-
 export const PET_ACTIONS_META: Record<PetAction, { label: string; tip?: string }> = {
   idle: { label: '待机呼吸' },
   walk: { label: '悠闲漫步' },
@@ -65,13 +32,21 @@ export const PET_ACTIONS_META: Record<PetAction, { label: string; tip?: string }
   blush: { label: '被摸头害羞' },
   pout: { label: '连戳肚皮气鼓鼓' },
   think: { label: '托腮思考' },
-  work: { label: '戴眼镜认真干活' },
-  thumb: { label: '竖大拇指点赞' },
+  work: { label: '认真敲键盘干活' },
+  thumb: { label: '举手欢呼点赞' },
   panic: { label: '抱头惊慌告警' },
 };
 
-export const PET_SIZE = 196;
-/** 命中圆按实际绘制内容取中心（约 localY=100）并覆盖全身，避免点头顶/身体边缘点不到 */
-export const PET_HIT_R = 84;
-export const PET_HIT_OFFSET_Y = 96;
-export const PET_HALF_W = 62;
+/** 舞台宠物盒尺寸（px）：pet_rig.svg viewBox 310×464 → 高 220、宽 148（等比 meet 居中） */
+export const PET_BOX_H = 220;
+export const PET_BOX_W = 148;
+/** SVG 画布底部留白（viewBox 底 y=498，脚底 y=486）折算 px：骨架层向下偏移，让脚底正好落在地面基线 y */
+export const PET_RIG_FEET_INSET = 5.7;
+
+/** 命中椭圆：贴合可见轮廓（头宽 ~128px、身体 ~100px）的半宽/半高，中心在脚底上方 PET_HIT_OFFSET_Y。
+ *  只覆盖真正有像素的豆奶身体，透明区域不吞点击、不挡住下层窗口。 */
+export const PET_HIT_RX = 62;
+export const PET_HIT_RY = 110;
+export const PET_HIT_OFFSET_Y = 104;
+/** 半身宽（栖息在豆包顶栏时留边用） */
+export const PET_HALF_W = 56;
