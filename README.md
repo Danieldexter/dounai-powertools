@@ -14,7 +14,7 @@
 
 > 截图使用内置演示数据（`?demo=1`），不代表真实账号用量。
 
-## 近期更新
+## 近期更新（v2.1.0）
 
 - **项目统计**：按项目文件夹汇总全部会话费用，可展开会话明细并跳转，支持宽屏铺满。
 - **布局自适应**：异常中心、趋势与比价、价目与设置消除大片留白；异常列表/压缩事件/模型比价改为窗内滚动；设置按窗口宽度自动 2 / 3 列瀑布分栏、列底对齐。
@@ -89,6 +89,27 @@ cargo test -p dounai-core --manifest-path src-tauri/Cargo.toml   # 核心引擎�
 ```bash
 npm run preview          # http://127.0.0.1:4173/?theme=warm#/panel
 # 路由：#/panel · #/dashboard · #/pet · #/pet-stage · #/pill · #/dock；主题：?theme=warm|porcelain|obsidian
+```
+
+## AI 一键安装（复制提示词）
+
+把下面整段提示词发给有本机终端权限的 AI 助手（Claude Code、Codex、豆包工作等），它会自动检查环境、下载最新 Release 并完成 Windows 安装：
+
+```text
+请帮我在这台 Windows 电脑上安装 dounai Powertools，仓库地址：https://github.com/Danieldexter/dounai-powertools
+
+1. 打开 https://github.com/Danieldexter/dounai-powertools/releases/latest ，确认最新版本号，下载 Windows x64 安装包（优先 NSIS 的 dounai-powertools_*_x64-setup.exe；没有则用 .msi）。
+2. 安装前先结束正在运行的 dounai-powertools.exe 进程。
+3. 静默安装：exe 用 `dounai-powertools_*_x64-setup.exe /S`；msi 用 `msiexec /i dounai-powertools_*_x64.msi /qn`。如需管理员权限，请提示我确认 UAC。
+4. 安装后启动 dounai-powertools.exe，确认进程正常运行。
+5. 告诉我：安装的版本号、安装路径、是否已启动。
+注意：不要修改我的其他文件；下载的安装包放到临时目录，完成后可清理；遇系统安全提示如实反馈，不要绕过。
+```
+
+从源码构建安装（开发或 macOS / Linux）：
+
+```text
+请克隆 https://github.com/Danieldexter/dounai-powertools 到本机，按 README 的「快速开始」检查 Node.js >= 20、Rust stable 和 Tauri v2 平台依赖，执行 npm install && npm run build && npm run tauri build，最后告诉我安装包/二进制产物路径。若已有 dounai-powertools 在运行，请先停止。
 ```
 
 ## 单二进制用法
