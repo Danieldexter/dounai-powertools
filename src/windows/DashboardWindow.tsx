@@ -40,6 +40,7 @@ import {
   Minimize2,
   PanelLeftClose,
   PanelLeftOpen,
+  Swords,
 } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { ReactNode } from 'react';
@@ -58,6 +59,8 @@ import { buildTrendBars, RANGE_LABELS, shortModel, type BarMetric, type BarRange
 import { ModelCompareCard } from '../components/ModelCompareCard';
 import { SettingsSearch } from '../components/SettingsSearch';
 import { modelShort, sourceChip } from '../components/SpineHeader';
+import { BattleReportModal, CompareSessionsModal, ProjectsCard, ToolHealthCard, ZombieSkillCard } from '../components/P3Insights';
+import { CommandPalette } from '../components/CommandPalette';
 
 const NAV: { key: DashView; label: string; icon: typeof LayoutGrid }[] = [
   { key: 'overview', label: '总览', icon: LayoutGrid },
@@ -210,6 +213,31 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
   const planTone: 'accent' | 'jade' | 'amber' | 'coral' =
     planPct === null ? 'accent' : planPct >= 100 ? 'coral' : planPct >= 80 ? 'amber' : 'jade';
   const planRemain = Math.max(0, planQuota - monthPts);
+  // 套餐续航预测：按近 7 个有消耗自然日的日均点数推算剩余额度可用天数与预计耗尽日期
+  const runway = useMemo(() => {
+    if (planQuota <= 0) return null;
+    const byDay = new Map<string, number>();
+    for (const row of trend.daily ?? []) {
+      byDay.set(row.day, (byDay.get(row.day) ?? 0) + (row.cost_cny ?? 0));
+    }
+    const days = [...byDay.entries()]
+      .filter(([, v]) => v > 0)
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .slice(-7);
+    if (days.length === 0) return { days: null as number | null, avgPts: 0, dateText: '近 7 天暂无消耗' };
+    const avgCny = days.reduce((a, [, v]) => a + v, 0) / days.length;
+    const avgPts = pointsOf(avgCny, rate);
+    if (avgPts <= 0) return { days: null as number | null, avgPts: 0, dateText: '近 7 天暂无消耗' };
+    const left = Math.max(0, planQuota - monthPts);
+    const n = left / avgPts;
+    const d = new Date((snapshot.ts + n * 86400) * 1000);
+    return {
+      days: n as number | null,
+      avgPts,
+      dateText: left <= 0 ? '本月额度已用完' : `预计 ${d.getMonth() + 1}月${d.getDate()}日耗尽`,
+    };
+  }, [planQuota, monthPts, trend.daily, rate, snapshot.ts]);
+  const runwayTone = runway?.days === null || runway === null ? 'muted' : runway.days < 5 ? 'coral' : runway.days < 12 ? 'amber' : 'jade';
   const lastActiveTps = [...snapshot.speed.sparkline].reverse().find((p) => p.v > 0)?.v ?? 0;
   const tpsLive = snapshot.speed.tok_s > 0;
   const tps = tpsLive ? snapshot.speed.tok_s : lastActiveTps;
@@ -283,6 +311,21 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
                   <span>余 <b className="mono" style={{ color: `rgb(var(--${planTone}-rgb))` }}>{fmtPoints(planRemain)}</b> 点</span>
                   <span>1元=100点</span>
                 </div>
+                {runway && (
+                  <div
+                    className="row-between tiny"
+                    style={{ marginTop: 3, gap: 6, whiteSpace: 'nowrap' }}
+                    title={`套餐续航：剩余 ${fmtPoints(planRemain)} 点 ÷ 近 7 天日均 ${fmtPoints(runway.avgPts)} 点 ≈ ${runway.days !== null ? runway.days.toFixed(1) : '—'} 天`}
+                  >
+                    <span className="t-muted">
+                      续航{' '}
+                      <b className="mono" style={{ color: `rgb(var(--${runwayTone}-rgb))` }}>
+                        {runway.days !== null ? `${runway.days.toFixed(1)} 天` : '—'}
+                      </b>
+                    </span>
+                    <span className="t-muted truncate">{runway.dateText}</span>
+                  </div>
+                )}
               </div>
             ) : (
               <span className="tiny t-muted truncate">在「价目与设置 → 套餐额度」选择档位</span>
@@ -367,6 +410,15 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
 
       {/* 会话统计：基础统计 + 子智能体汇总（速度块已合并至顶部 KPI） */}
       <SessionStatsCard snapshot={snapshot} agent={agent} />
+
+      {/* P3：近 30 天工具健康 / 僵尸 Skill / 项目维度聚合 */}
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+        <ToolHealthCard snapshot={snapshot} />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
+          <ZombieSkillCard snapshot={snapshot} />
+          <ProjectsCard snapshot={snapshot} />
+        </div>
+      </div>
 
       {/* 每步堆叠图 + 工具占用 Top */}
       <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: 12 }}>
@@ -626,7 +678,7 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
 /* 会话与子智能体                                                               */
 /* ========================================================================== */
 
-function SessionsView({ snapshot, selectedId }: { snapshot: SnapshotPayload; selectedId: string | null }) {
+function SessionsView({ snapshot, selectedId, onCompare }: { snapshot: SnapshotPayload; selectedId: string | null; onCompare?: () => void }) {
   const setDashSession = usePowertoolsStore((s) => s.setDashSession);
   const updateSettings = usePowertoolsStore((s) => s.updateSettings);
   const setDashView = usePowertoolsStore((s) => s.setDashView);
@@ -674,6 +726,11 @@ function SessionsView({ snapshot, selectedId }: { snapshot: SnapshotPayload; sel
             <span className="chip" style={{ height: 20, fontSize: '0.78rem' }}>{snapshot.sessions.length} 个</span>
           </div>
           <span className="tiny t-muted">点击行切换当前查看会话 · 固定后主面板始终跟随该会话</span>
+          {onCompare && (
+            <button type="button" className="btn" style={{ height: 28, fontSize: '0.82rem', padding: '0 9px' }} onClick={onCompare} title="并排对比两个会话的成本 / 上下文 / 工具">
+              <Swords size={12} /> 双会话对比
+            </button>
+          )}
         </div>
         <table className="tbl" style={{ fontSize: '0.8rem' }}>
           <thead>
@@ -1388,6 +1445,7 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
   const [range, setRange] = useState<BarRange>('30d');
   const [metric, setMetric] = useState<BarMetric>('tokens');
   const [zoom, setZoom] = useState(false);
+  const [openCompact, setOpenCompact] = useState<string | null>(null);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const zoomTriggerRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -1597,15 +1655,60 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 7, flex: 1 }}>
-              {trend.compact_events.map((e) => (
-                <div key={`${e.id}-${e.ts}`} className="glass-inset row-between gap-8" style={{ padding: '9px 11px' }}>
-                  <span className="mono tiny t-muted">{fmtDateTime(e.ts)}</span>
-                  <span className="mono" style={{ fontSize: '0.86rem' }}>
-                    {compactTok(e.from_tokens)} <span className="t-muted">→</span> <b>{compactTok(e.to_tokens)}</b>
-                    <span className="t-coral" style={{ marginLeft: 8 }}>丢弃 {compactTok(e.drop_tokens)}</span>
-                  </span>
-                </div>
-              ))}
+              {trend.compact_events.map((e) => {
+                const key = `${e.id}-${e.ts}`;
+                const opened = openCompact === key;
+                const diff = e.diff;
+                return (
+                  <div key={key} className="glass-inset" style={{ padding: '0', overflow: 'hidden' }}>
+                    <button
+                      type="button"
+                      className="row-between gap-8"
+                      style={{ width: '100%', padding: '9px 11px', border: 'none', background: 'transparent', color: 'inherit', cursor: diff ? 'pointer' : 'default', textAlign: 'left' }}
+                      onClick={() => diff && setOpenCompact(opened ? null : key)}
+                      aria-expanded={diff ? opened : undefined}
+                      title={diff ? '点击查看压缩前后 Diff 摘要' : undefined}
+                    >
+                      <span className="mono tiny t-muted">{fmtDateTime(e.ts)}</span>
+                      <span className="mono" style={{ fontSize: '0.86rem' }}>
+                        {compactTok(e.from_tokens)} <span className="t-muted">→</span> <b>{compactTok(e.to_tokens)}</b>
+                        <span className="t-coral" style={{ marginLeft: 8 }}>丢弃 {compactTok(e.drop_tokens)}</span>
+                        {diff && <ChevronRight size={12} style={{ marginLeft: 6, verticalAlign: -1, transform: opened ? 'rotate(90deg)' : undefined, transition: 'transform .15s ease' }} />}
+                      </span>
+                    </button>
+                    {diff && opened && (
+                      <div style={{ borderTop: '1px solid rgb(var(--ink-rgb) / 0.07)', padding: '9px 11px', display: 'flex', flexDirection: 'column', gap: 7 }}>
+                        <div className="tiny" style={{ fontWeight: 600 }}>{diff.note || '压缩前后 Diff 摘要'}</div>
+                        {diff.dropped_items.length > 0 && (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                            <div className="tiny t-muted">被裁掉的大上下文条目</div>
+                            {diff.dropped_items.map((it, idx) => (
+                              <div key={`${it.label}-${idx}`} className="row-between gap-8 tiny" title={it.preview}>
+                                <span className="truncate">{it.label}</span>
+                                <span className="mono" style={{ flex: 'none' }}>{compactTok(it.tokens)}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {diff.dropped_tool_files.length > 0 && (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                            <div className="tiny t-muted">tool-results 大文件</div>
+                            {diff.dropped_tool_files.map((it, idx) => (
+                              <div key={`${it.label}-${idx}`} className="row-between gap-8 tiny" title={it.preview}>
+                                <span className="truncate">{it.preview || it.label}</span>
+                                <span className="mono" style={{ flex: 'none' }}>{compactTok(it.tokens)}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {diff.dropped_items.length === 0 && diff.dropped_tool_files.length === 0 && (
+                          <div className="tiny t-muted">该次压缩未保留可展开的条目快照（旧版本记录或压缩时无大条目）。</div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
           <div className="glass-inset" style={{ display: 'flex', flexDirection: 'column', gap: 9, padding: '12px 14px' }}>
@@ -1806,6 +1909,20 @@ export function DashboardWindow() {
       return next;
     });
   const [maximized, setMaximized] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [battleOpen, setBattleOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
+  // Ctrl+K / ⌘K 打开命令面板
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   useEffect(() => {
     if (!isTauri) return;
     let alive = true;
@@ -1952,6 +2069,12 @@ export function DashboardWindow() {
           <div className="row gap-5" style={{ flex: 'none' }}>
             <button type="button" className="icon-btn" style={{ width: 32, height: 32 }} onClick={() => void refresh()} title="刷新（重新读取本机会话）" aria-label="刷新">
               <RefreshCw size={15} />
+            </button>
+            <button type="button" className="icon-btn" style={{ width: 32, height: 32 }} onClick={() => setPaletteOpen(true)} title="命令面板（Ctrl+K）" aria-label="打开命令面板">
+              <Search size={15} />
+            </button>
+            <button type="button" className="btn" style={{ height: 30, fontSize: '0.84rem', padding: '0 9px' }} onClick={() => setBattleOpen(true)} title="生成 / 复制今日豆包工作战报卡">
+              <Sparkles size={13} /> 战报
             </button>
             <button
               type="button"
@@ -2155,7 +2278,7 @@ export function DashboardWindow() {
                 <OverviewView key={selectedId} snapshot={snapshot} agent={agent} />
               </>
             )}
-            {dashView === 'sessions' && <SessionsView snapshot={snapshot} selectedId={selectedId} />}
+            {dashView === 'sessions' && <SessionsView snapshot={snapshot} selectedId={selectedId} onCompare={() => setCompareOpen(true)} />}
             {dashView === 'search' && <SearchView snapshot={snapshot} />}
             {dashView === 'anomalies' && <AnomaliesView snapshot={snapshot} selectedId={selectedId} />}
             {dashView === 'trends' && <TrendsView snapshot={snapshot} />}
@@ -2172,6 +2295,16 @@ export function DashboardWindow() {
         </div>
         <ToastHost />
       </div>
+      {paletteOpen && (
+        <CommandPalette
+          snapshot={snapshot}
+          onClose={() => setPaletteOpen(false)}
+          onOpenBattle={() => setBattleOpen(true)}
+          onOpenCompare={() => setCompareOpen(true)}
+        />
+      )}
+      {battleOpen && <BattleReportModal snapshot={snapshot} onClose={() => setBattleOpen(false)} />}
+      {compareOpen && <CompareSessionsModal snapshot={snapshot} selectedId={selectedId} onClose={() => setCompareOpen(false)} />}
     </div>
   );
 }

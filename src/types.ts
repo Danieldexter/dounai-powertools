@@ -72,6 +72,7 @@ export interface UserSettings {
   pet_roam: boolean;
   pet_click_through: boolean;
   pet_click_open: boolean;
+  pet_muted?: boolean;
   always_on_top: boolean;
   /** 全局 UI 缩放百分比：90 / 100 / 115 / 130，默认 115 */
   ui_scale: number;
@@ -89,6 +90,54 @@ export interface ToolStat {
   calls: number;
   arg_tokens: number;
   result_tokens: number;
+  errors?: number;
+}
+
+export interface CompactDiffItem {
+  label: string;
+  tokens: number;
+  preview: string;
+}
+
+export interface CompactDiff {
+  before_turns: number;
+  after_turns: number;
+  dropped_items: CompactDiffItem[];
+  dropped_tool_files: CompactDiffItem[];
+  note: string;
+}
+
+export interface ToolHealthRow {
+  name: string;
+  calls: number;
+  errors: number;
+  error_rate: number;
+  avg_result_tokens: number;
+  result_tokens: number;
+  arg_tokens: number;
+  context_share: number;
+  agents: number;
+}
+
+export interface ZombieSkillRow {
+  skill: string;
+  est_tokens: number;
+  agents: number;
+  last_seen: string;
+  last_seen_ts: number;
+  sample_file: string;
+}
+
+export interface ProjectHealthRow {
+  project: string;
+  calls: number;
+  errors: number;
+  error_rate: number;
+  cost_cny: number;
+  top_tool: string;
+  top_tool_calls: number;
+  agents: number;
+  last_active_ts: number;
 }
 
 export interface SysFile {
@@ -150,6 +199,9 @@ export interface AgentInfo {
   role_hint: string;
   model: string | null;
   cost_cny: number;
+  cache_read_tokens?: number;
+  skill_hits?: string[];
+  project_stats?: { project: string; calls: number; errors: number; tools: Record<string, number> }[];
 }
 
 export interface CompactEvent {
@@ -159,6 +211,7 @@ export interface CompactEvent {
   from_tokens: number;
   to_tokens: number;
   drop_tokens: number;
+  diff?: CompactDiff | null;
 }
 
 export interface AgentSummary {
@@ -469,6 +522,9 @@ export interface SnapshotPayload {
   anomalies: AnomalyEvent[];
   context_audit: ContextAuditReport | null;
   compare: ModelCostComparison[];
+  tool_health?: ToolHealthRow[];
+  zombie_skills?: ZombieSkillRow[];
+  projects?: ProjectHealthRow[];
   sessions_dir: string;
   version: string;
 }

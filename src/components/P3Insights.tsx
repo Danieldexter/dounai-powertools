@@ -1,0 +1,650 @@
+import { invoke } from '@tauri-apps/api/core';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeftRight, Check, Copy, Download, Flame, FolderTree, ShieldAlert, Sparkles, Swords, X } from 'lucide-react';
+import type { AgentInfo, SnapshotPayload } from '../types';
+import { getAgentDetail, isTauri } from '../lib/api';
+import { compactTok, fmtInt, fmtPoints, money, pointsOf, sessionLabel } from '../lib/format';
+import { usePowertoolsStore } from '../store/usePowertoolsStore';
+import idleArt from '../../assets/pet/3d/idle.png';
+
+function EmptyHint({ text }: { text: string }) {
+  return (
+    <div className="glass-inset tiny t-muted" style={{ padding: '14px 12px', lineHeight: 1.6 }}>
+      {text}
+    </div>
+  );
+}
+
+/** 近 30 天工具健康 / Token 黑洞榜 */
+export function ToolHealthCard({ snapshot }: { snapshot: SnapshotPayload }) {
+  const rows = snapshot.tool_health ?? [];
+  const maxRes = Math.max(...rows.map((r) => r.result_tokens), 1);
+  const totalErrors = rows.reduce((a, r) => a + r.errors, 0);
+  return (
+    <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 9 }}>
+      <div className="row-between" style={{ marginBottom: 0 }}>
+        <div className="row gap-6">
+          <Flame size={14} className="t-coral" />
+          <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>工具健康 · Token 黑洞榜</span>
+        </div>
+        <span className="tiny t-muted">近 30 天 · 报错 {fmtInt(totalErrors)} 次</span>
+      </div>
+      {rows.length === 0 ? (
+        <EmptyHint text="暂无工具调用统计数据；触发几次对话或工具调用后再来查看。" />
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+          {rows.slice(0, 6).map((r, i) => (
+            <div key={r.name} className="glass-inset" style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div className="row-between gap-8">
+                <span className="row gap-6" style={{ minWidth: 0 }}>
+                  <span className="mono tiny t-muted" style={{ width: 14, flex: 'none' }}>{i + 1}</span>
+                  <span style={{ fontWeight: 700, fontSize: '0.92rem' }} className="truncate" title={r.name}>{r.name}</span>
+                  {r.errors > 0 && (
+                    <span className="chip" style={{ height: 18, fontSize: '0.78rem', color: 'rgb(var(--coral-rgb))', background: 'rgb(var(--coral-rgb) / 0.12)', flex: 'none' }} title={`${r.errors} 次报错 / ${r.calls} 次调用`}>
+                      报错率 {r.error_rate.toFixed(1)}%
+                    </span>
+                  )}
+                </span>
+                <span className="mono tiny" style={{ fontWeight: 700, flex: 'none' }} title={`共 ${fmtInt(r.result_tokens)} tok`}>
+                  {compactTok(r.result_tokens)} <span className="t-muted" style={{ fontWeight: 500 }}>tok</span>
+                </span>
+              </div>
+              <div style={{ height: 4, borderRadius: 2, background: 'rgb(var(--ink-rgb) / 0.07)', overflow: 'hidden' }}>
+                <div style={{ width: `${Math.max(3, (r.result_tokens / maxRes) * 100)}%`, height: '100%', borderRadius: 2, background: i === 0 ? 'rgb(var(--coral-rgb))' : 'rgb(var(--coral-rgb) / 0.45)' }} />
+              </div>
+              <div className="row-between tiny t-muted">
+                <span>{r.calls} 次调用 · 均 {fmtInt(r.avg_result_tokens)} tok/次</span>
+                <span>占工具结果 {r.context_share.toFixed(1)}% · {r.agents} 个 Agent</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="tiny t-muted">按工具结果 Token 排序；报错率 = 工具报错次数 / 调用次数，均来自本机轨迹统计。</div>
+    </div>
+  );
+}
+
+/** 僵尸 Skill 体检：被加载进上下文却从未触发 */
+export function ZombieSkillCard({ snapshot }: { snapshot: SnapshotPayload }) {
+  const rows = snapshot.zombie_skills ?? [];
+  const totalTok = rows.reduce((a, r) => a + r.est_tokens, 0);
+  return (
+    <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 9 }}>
+      <div className="row-between" style={{ marginBottom: 0 }}>
+        <div className="row gap-6">
+          <ShieldAlert size={14} className="t-amber" />
+          <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>僵尸 Skill 体检</span>
+        </div>
+        <span className="tiny t-muted">近 30 天 · {rows.length} 个未触发</span>
+      </div>
+      {rows.length === 0 ? (
+        <EmptyHint text="未发现僵尸 Skill：近 30 天加载进上下文的 Skill 说明都曾被触发，或尚未加载 Skill 文件。" />
+      ) : (
+        <>
+          <div className="glass-inset row-between gap-8" style={{ padding: '9px 11px' }}>
+            <span className="tiny t-muted">关闭后每轮可立刻省下约</span>
+            <span className="mono" style={{ fontWeight: 700, color: 'rgb(var(--amber-rgb))' }}>{fmtInt(totalTok)} tok</span>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+            {rows.slice(0, 6).map((r) => (
+              <div key={r.skill} className="glass-inset row-between gap-8" style={{ padding: '8px 10px' }}>
+                <div style={{ minWidth: 0 }}>
+                  <div className="truncate" style={{ fontWeight: 700, fontSize: '0.92rem' }} title={r.sample_file || r.skill}>{r.skill}</div>
+                  <div className="tiny t-muted truncate" style={{ marginTop: 2 }}>
+                    {r.agents} 个会话加载 · 最近 {r.last_seen || '—'}
+                  </div>
+                </div>
+                <span className="mono tiny" style={{ fontWeight: 700, flex: 'none' }}>{fmtInt(r.est_tokens)} tok</span>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+      <div className="tiny t-muted">交叉比对系统上下文里的 Skill 文件与工具调用参数；未出现在任何调用里的视为固定底噪。</div>
+    </div>
+  );
+}
+
+/** 近 30 天项目 / 工作区聚合 */
+export function ProjectsCard({ snapshot }: { snapshot: SnapshotPayload }) {
+  const rows = snapshot.projects ?? [];
+  const rate = snapshot.settings.points_per_cny > 0 ? snapshot.settings.points_per_cny : 100;
+  const maxCost = Math.max(...rows.map((r) => r.cost_cny), 0);
+  return (
+    <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 9 }}>
+      <div className="row-between" style={{ marginBottom: 0 }}>
+        <div className="row gap-6">
+          <FolderTree size={14} className="t-accent" />
+          <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>项目 / 工作区聚合</span>
+        </div>
+        <span className="tiny t-muted">近 30 天 · {rows.length} 个项目</span>
+      </div>
+      {rows.length === 0 ? (
+        <EmptyHint text="近 30 天工具调用参数里未发现工作区绝对路径（读写文件、执行命令带项目路径后会自动聚合）。" />
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+          {rows.slice(0, 6).map((r, i) => {
+            const base = r.project.split('\\').filter(Boolean).slice(-1)[0] || r.project;
+            const share = maxCost > 0 ? Math.max(3, (r.cost_cny / maxCost) * 100) : 0;
+            return (
+              <div key={r.project} className="glass-inset" style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div className="row-between gap-8">
+                  <span className="row gap-6" style={{ minWidth: 0 }}>
+                    <span className="mono tiny t-muted" style={{ width: 14, flex: 'none' }}>{i + 1}</span>
+                    <span style={{ fontWeight: 700, fontSize: '0.92rem' }} className="truncate" title={r.project}>{base}</span>
+                    <span className="chip" style={{ height: 18, fontSize: '0.78rem', flex: 'none' }} title={`最常调用：${r.top_tool}`}>
+                      {r.top_tool || '—'} ×{r.top_tool_calls}
+                    </span>
+                  </span>
+                  <span className="mono tiny" style={{ fontWeight: 700, flex: 'none' }}>
+                    {fmtPoints(pointsOf(r.cost_cny, rate))} <span className="t-muted" style={{ fontWeight: 500 }}>点</span>
+                  </span>
+                </div>
+                {share > 0 && (
+                  <div style={{ height: 4, borderRadius: 2, background: 'rgb(var(--ink-rgb) / 0.07)', overflow: 'hidden' }}>
+                    <div style={{ width: `${share}%`, height: '100%', borderRadius: 2, background: 'rgb(var(--accent-rgb) / 0.75)' }} />
+                  </div>
+                )}
+                <div className="row-between tiny t-muted">
+                  <span className="truncate" title={r.project}>{r.project}</span>
+                  <span style={{ flex: 'none' }}>
+                    {r.calls} 次调用 · {r.agents} Agent{r.errors > 0 ? ` · 报错率 ${r.error_rate.toFixed(1)}%` : ' · 无报错'}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      <div className="tiny t-muted">从工具参数中的文件/工作区路径提取顶层项目目录；点数按 Agent 调用占比分摊估算。</div>
+    </div>
+  );
+}
+
+/* ========================================================================== */
+/* 今日豆包工作战报卡                                                          */
+/* ========================================================================== */
+
+function localDayKey(ts: number): string {
+  const d = new Date(ts * 1000);
+  const m = `${d.getMonth() + 1}`.padStart(2, '0');
+  const day = `${d.getDate()}`.padStart(2, '0');
+  return `${d.getFullYear()}-${m}-${day}`;
+}
+
+interface BattleStats {
+  day: string;
+  pts: number;
+  savedPts: number;
+  turns: number;
+  inTok: number;
+  outTok: number;
+  cacheHit: number | null;
+  costCny: number;
+  topSession: string;
+  topTool: string;
+  anomalies: number;
+  totalSessions: number;
+  activeDays: number;
+}
+
+function buildBattleStats(snapshot: SnapshotPayload): BattleStats {
+  const { cost, session, trend, settings, active } = snapshot;
+  const rate = settings.points_per_cny > 0 ? settings.points_per_cny : 100;
+  const day = localDayKey(snapshot.ts);
+  const todayDaySessions = (trend.day_sessions ?? [])
+    .filter((d) => d.day === day)
+    .sort((a, b) => (b.cost_cny ?? 0) - (a.cost_cny ?? 0) || b.turns - a.turns);
+  const topSession =
+    todayDaySessions[0]?.title ||
+    todayDaySessions[0]?.session ||
+    (session && session.session === active.session ? session.title : null) ||
+    active.title ||
+    (session ? sessionLabel(session) : active.session || '—');
+  const toolStats = session?.tool_stats ?? [];
+  const topTool = [...toolStats].sort((a, b) => b.result_tokens - a.result_tokens || b.calls - a.calls)[0]?.name || '—';
+  const anomalies = snapshot.anomalies.filter((a) => Math.abs(a.ts - snapshot.ts) < 86400 * 1.5 && localDayKey(a.ts) === day).length;
+  return {
+    day,
+    pts: pointsOf(cost.today_cny, rate),
+    savedPts: pointsOf(cost.today_saved_cny, rate),
+    turns: cost.today_turns,
+    inTok: cost.today_in,
+    outTok: cost.today_out,
+    cacheHit: cost.cache_hit_pct,
+    costCny: cost.today_cny,
+    topSession,
+    topTool,
+    anomalies,
+    totalSessions: snapshot.sessions.length,
+    activeDays: trend.totals.active_days,
+  };
+}
+
+function battleShareText(st: BattleStats, version: string): string {
+  const lines = [
+    `📋 今日豆包工作战报 · ${st.day}`,
+    `消耗 ${fmtPoints(st.pts)} 点（≈ ¥${st.costCny.toFixed(2)}） · ${st.turns} 轮对话`,
+    `输入 ${compactTok(st.inTok)} tok / 输出 ${compactTok(st.outTok)} tok · 缓存命中 ${st.cacheHit !== null ? `${st.cacheHit.toFixed(0)}%` : '—'}`,
+    `缓存省下 ${fmtPoints(st.savedPts)} 点 · 异常 ${st.anomalies} 条 · 最常工具 ${st.topTool}`,
+    `主力会话：${st.topSession}`,
+    `—— dounai Powertools v${version} · 本地生成 · 数据不出本机`,
+  ];
+  return lines.join('\n');
+}
+
+async function renderBattlePng(st: BattleStats, version: string, petUrl: string): Promise<Blob> {
+  const W = 900;
+  const H = 1200;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('canvas unavailable');
+  const bg = ctx.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, '#fdf7ef');
+  bg.addColorStop(0.55, '#f6eadb');
+  bg.addColorStop(1, '#efdcc8');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+  // 柔和光斑
+  const blob = (x: number, y: number, r: number, color: string) => {
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, color);
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  blob(760, 170, 300, 'rgba(244, 176, 108, 0.35)');
+  blob(150, 1010, 320, 'rgba(129, 190, 170, 0.25)');
+  const rr = (x: number, y: number, w: number, h: number, r: number) => {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  };
+  const card = (x: number, y: number, w: number, h: number, r = 34) => {
+    ctx.save();
+    ctx.shadowColor = 'rgba(120, 84, 48, 0.16)';
+    ctx.shadowBlur = 32;
+    ctx.shadowOffsetY = 12;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.66)';
+    rr(x, y, w, h, r);
+    ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.lineWidth = 2;
+    rr(x, y, w, h, r);
+    ctx.stroke();
+  };
+  const font = (size: number, weight = 600) => `${weight} ${size}px "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif`;
+  // 头部
+  card(52, 48, 796, 1040, 48);
+  ctx.fillStyle = '#6b4a2f';
+  ctx.textBaseline = 'alphabetic';
+  ctx.font = font(24, 600);
+  ctx.fillText('DAILY REPORT · 本地生成', 100, 118);
+  ctx.font = font(64, 800);
+  ctx.fillStyle = '#3d2a1c';
+  ctx.fillText('今日豆包工作战报', 100, 204);
+  ctx.font = font(26, 500);
+  ctx.fillStyle = '#9a785d';
+  ctx.fillText(st.day, 102, 252);
+  // 豆奶立绘
+  try {
+    const img = new Image();
+    img.src = petUrl;
+    await new Promise<void>((resolve) => {
+      if (img.complete) return resolve();
+      img.onload = () => resolve();
+      img.onerror = () => resolve();
+    });
+    if (img.naturalWidth > 0) ctx.drawImage(img, 618, 102, 210, 210);
+  } catch {
+    /* 忽略立绘加载失败 */
+  }
+  // 四格数据
+  const stats: [string, string][] = [
+    ['今日消耗', `${fmtPoints(st.pts)} 点`],
+    ['对话轮次', `${st.turns} 轮`],
+    ['缓存省下', `${fmtPoints(st.savedPts)} 点`],
+    ['缓存命中', st.cacheHit !== null ? `${st.cacheHit.toFixed(0)}%` : '—'],
+  ];
+  stats.forEach(([label, val], i) => {
+    const x = 92 + (i % 2) * 362;
+    const y = 330 + Math.floor(i / 2) * 190;
+    card(x, y, 338, 164, 28);
+    ctx.fillStyle = '#a07c5f';
+    ctx.font = font(24, 600);
+    ctx.fillText(label, x + 28, y + 56);
+    ctx.fillStyle = '#3d2a1c';
+    ctx.font = font(48, 800);
+    ctx.fillText(val, x + 28, y + 124);
+  });
+  // 详情
+  card(92, 726, 700, 280, 30);
+  const rows: [string, string][] = [
+    ['输入 / 输出', `${compactTok(st.inTok)} / ${compactTok(st.outTok)} tok`],
+    ['最常工具', st.topTool],
+    ['主力会话', st.topSession],
+    ['异常事件', `${st.anomalies} 条 · 调用均来自本机轨迹`],
+  ];
+  ctx.font = font(26, 600);
+  rows.forEach(([k, v], i) => {
+    const y = 790 + i * 58;
+    ctx.fillStyle = '#9a785d';
+    ctx.fillText(k, 126, y);
+    ctx.fillStyle = '#4c3625';
+    ctx.font = font(26, 700);
+    const clipped = v.length > 19 ? `${v.slice(0, 19)}…` : v;
+    ctx.fillText(clipped, 336, y);
+    ctx.font = font(26, 600);
+  });
+  // 底部
+  ctx.fillStyle = '#8f6d52';
+  ctx.font = font(23, 600);
+  ctx.fillText('dounai Powertools v' + version + ' · 数据仅存本机 · 不上传', 100, 1122);
+  const blobOut = await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), 'image/png', 0.96));
+  if (!blobOut) throw new Error('导出战报图失败');
+  return blobOut;
+}
+
+export function BattleReportModal({ snapshot, onClose }: { snapshot: SnapshotPayload; onClose: () => void }) {
+  const toast = usePowertoolsStore((s) => s.toast);
+  const st = useMemo(() => buildBattleStats(snapshot), [snapshot]);
+  const text = useMemo(() => battleShareText(st, snapshot.version), [st, snapshot.version]);
+  const closeRef = useRef<HTMLButtonElement | null>(null);
+  const [busy, setBusy] = useState<'copy' | 'download' | null>(null);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    closeRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
+  const copyCard = async () => {
+    setBusy('copy');
+    try {
+      const blob = await renderBattlePng(st, snapshot.version, idleArt);
+      const CB: typeof ClipboardItem | undefined = (window as unknown as { ClipboardItem?: typeof ClipboardItem }).ClipboardItem;
+      if (navigator.clipboard && 'write' in navigator.clipboard && CB) {
+        await navigator.clipboard.write([new CB({ 'image/png': blob })]);
+        setCopied(true);
+        toast('success', '战报卡图片已复制到剪贴板');
+      } else {
+        await navigator.clipboard.writeText(text);
+        setCopied(true);
+        toast('success', '已复制战报文字（当前环境不支持复制图片）');
+      }
+    } catch {
+      try {
+        await navigator.clipboard.writeText(text);
+        setCopied(true);
+        toast('success', '已复制战报文字');
+      } catch {
+        toast('error', '复制失败：剪贴板不可用');
+      }
+    } finally {
+      setBusy(null);
+    }
+  };
+  const downloadCard = async () => {
+    setBusy('download');
+    try {
+      const blob = await renderBattlePng(st, snapshot.version, idleArt);
+      if (isTauri) {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const saved = await invoke<string>('save_battle_card', {
+          png: Array.from(bytes),
+          filename: `dounai-report-${st.day}.png`,
+        });
+        toast('success', `战报卡已保存：${saved}`);
+      } else {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `dounai-战报-${st.day}.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 3000);
+        toast('success', `已生成战报卡 PNG（${st.day}）`);
+      }
+    } catch (e) {
+      toast('error', '生成战报卡失败：' + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <div className="chart-modal" role="dialog" aria-modal="true" aria-label="今日豆包工作战报卡" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="glass-card" style={{ width: 'min(860px, 92vw)', maxHeight: '88vh', overflow: 'auto', padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="row-between gap-8">
+          <div className="row gap-6">
+            <Sparkles size={16} className="t-accent" />
+            <span style={{ fontWeight: 700, fontSize: '1.12rem' }}>今日豆包工作战报卡</span>
+            <span className="chip" style={{ height: 20, fontSize: '0.78rem' }}>{st.day}</span>
+          </div>
+          <button ref={closeRef} type="button" className="icon-btn" onClick={onClose} title="关闭（Esc）" aria-label="关闭战报卡">
+            <X size={16} />
+          </button>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: '1.15fr 1fr', gap: 14, alignItems: 'stretch' }}>
+          {/* 暖瓷毛玻璃预览卡 */}
+          <div
+            style={{
+              position: 'relative',
+              borderRadius: 22,
+              padding: '20px 20px 18px',
+              overflow: 'hidden',
+              background: 'linear-gradient(135deg, rgb(var(--surface-rgb) / 0.92), rgb(var(--surface2-rgb) / 0.72))',
+              border: '1px solid rgb(var(--ink-rgb) / 0.08)',
+              boxShadow: 'inset 0 1px 0 rgb(255 255 255 / 0.55), 0 14px 38px rgb(var(--ink-rgb) / 0.1)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+              minHeight: 430,
+            }}
+          >
+            <div style={{ position: 'absolute', right: -40, top: -40, width: 170, height: 170, borderRadius: '50%', background: 'rgb(var(--accent-rgb) / 0.18)', filter: 'blur(8px)' }} />
+            <img src={idleArt} alt="豆奶" style={{ position: 'absolute', right: 10, top: 16, width: 118, height: 118, objectFit: 'contain', pointerEvents: 'none' }} />
+            <div className="tiny t-muted" style={{ letterSpacing: '.08em', fontWeight: 700 }}>DAILY REPORT · 本地生成</div>
+            <div style={{ fontWeight: 800, fontSize: '1.55rem', lineHeight: 1.2, letterSpacing: '-0.02em', maxWidth: '72%' }}>今日豆包工作战报</div>
+            <div className="tiny t-muted">{st.day} · dounai Powertools v{snapshot.version}</div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 4 }}>
+              {[
+                ['今日消耗', `${fmtPoints(st.pts)} 点`],
+                ['对话轮次', `${st.turns} 轮`],
+                ['缓存省下', `${fmtPoints(st.savedPts)} 点`],
+                ['缓存命中', st.cacheHit !== null ? `${st.cacheHit.toFixed(0)}%` : '—'],
+              ].map(([k, v]) => (
+                <div key={k} className="glass-inset" style={{ padding: '10px 11px' }}>
+                  <div className="tiny t-muted">{k}</div>
+                  <div className="mono" style={{ fontWeight: 800, fontSize: '1.18rem', marginTop: 3 }}>{v}</div>
+                </div>
+              ))}
+            </div>
+            <div className="glass-inset" style={{ padding: '10px 11px', display: 'flex', flexDirection: 'column', gap: 5 }}>
+              <div className="row-between tiny"><span className="t-muted">输入 / 输出</span><span className="mono">{compactTok(st.inTok)} / {compactTok(st.outTok)} tok</span></div>
+              <div className="row-between tiny"><span className="t-muted">最常工具</span><span className="mono">{st.topTool}</span></div>
+              <div className="row-between tiny gap-8"><span className="t-muted" style={{ flex: 'none' }}>主力会话</span><span className="truncate" title={st.topSession}>{st.topSession}</span></div>
+              <div className="row-between tiny"><span className="t-muted">异常 / 估算花费</span><span className="mono">{st.anomalies} 条 · ≈ {money(st.costCny, snapshot.pricing)}</span></div>
+            </div>
+            <div className="tiny t-muted" style={{ marginTop: 'auto' }}>数据仅存本机 · 不上传</div>
+          </div>
+          {/* 操作区 */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
+            <div style={{ fontWeight: 700 }}>收工小结</div>
+            <div className="glass-inset tiny" style={{ padding: '11px 12px', lineHeight: 1.7, whiteSpace: 'pre-wrap' }}>
+              {`今天完成 ${st.turns} 轮对话，消耗 ${fmtPoints(st.pts)} 点，缓存帮你省下 ${fmtPoints(st.savedPts)} 点。\n最常工具：${st.topTool} · 主力会话：${st.topSession}\n异常事件 ${st.anomalies} 条。`}
+            </div>
+            <div className="tiny t-muted">一键复制或下载 900×1200 暖瓷毛玻璃战报卡 PNG，适合直接发群里收工打卡。</div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 'auto' }}>
+              <button type="button" className="btn btn-primary" style={{ justifyContent: 'center', height: 38 }} disabled={busy !== null} onClick={() => void copyCard()}>
+                {copied ? <Check size={14} /> : <Copy size={14} />} {busy === 'copy' ? '生成中…' : copied ? '已复制战报卡' : '复制战报卡'}
+              </button>
+              <button type="button" className="btn" style={{ justifyContent: 'center', height: 38 }} disabled={busy !== null} onClick={() => void downloadCard()}>
+                <Download size={14} /> {busy === 'download' ? '生成中…' : '下载战报卡 PNG'}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                style={{ justifyContent: 'center', height: 36 }}
+                onClick={() => {
+                  void navigator.clipboard?.writeText(text).then(() => toast('success', '已复制战报文字')).catch(() => toast('error', '复制失败'));
+                }}
+              >
+                <Copy size={13} /> 复制文字版
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ========================================================================== */
+/* 双会话对比                                                                  */
+/* ========================================================================== */
+
+export function CompareSessionsModal({ snapshot, selectedId, onClose }: { snapshot: SnapshotPayload; selectedId: string | null; onClose: () => void }) {
+  const sessions = snapshot.sessions;
+  const firstId = selectedId && sessions.some((s) => s.session === selectedId) ? selectedId : sessions[0]?.session ?? '';
+  const secondId = sessions.find((s) => s.session !== firstId)?.session ?? firstId;
+  const [leftId, setLeftId] = useState(firstId);
+  const [rightId, setRightId] = useState(secondId);
+  const [details, setDetails] = useState<Record<string, AgentInfo | null>>({});
+  const closeRef = useRef<HTMLButtonElement | null>(null);
+  const left = sessions.find((s) => s.session === leftId) ?? null;
+  const right = sessions.find((s) => s.session === rightId) ?? null;
+  const dl = details[leftId];
+  const dr = details[rightId];
+  useEffect(() => {
+    closeRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
+  useEffect(() => {
+    let alive = true;
+    for (const id of [leftId, rightId]) {
+      if (!id) continue;
+      getAgentDetail(id)
+        .then((info) => {
+          if (alive) setDetails((prev) => ({ ...prev, [id]: info }));
+        })
+        .catch(() => {
+          if (alive) setDetails((prev) => ({ ...prev, [id]: null }));
+        });
+    }
+    return () => {
+      alive = false;
+    };
+  }, [leftId, rightId]);
+  const rate = snapshot.settings.points_per_cny > 0 ? snapshot.settings.points_per_cny : 100;
+  const cacheHit = (d: AgentInfo | null | undefined) =>
+    d && d.billed_input_tokens > 0 && (d.cache_read_tokens ?? 0) > 0
+      ? `${(((d.cache_read_tokens ?? 0) / d.billed_input_tokens) * 100).toFixed(1)}%`
+      : snapshot.settings.estimate_cache_hit && snapshot.settings.cache_hit_rate > 0
+        ? `≈ ${(snapshot.settings.cache_hit_rate * 100).toFixed(0)}%（估算）`
+        : '—';
+  const slope = (d: AgentInfo | null | undefined) => {
+    if (!d || !d.steps?.length) return '—';
+    const sum = d.steps.reduce((a, s) => a + s.assistant_tokens + s.tool_tokens, 0);
+    return `${fmtInt(sum / d.steps.length)} tok/轮`;
+  };
+  const metrics: { label: string; l: string; r: string; hint?: string }[] = [
+    { label: '模型', l: (left?.model || dl?.model || '—').slice(0, 28), r: (right?.model || dr?.model || '—').slice(0, 28) },
+    { label: '轮次', l: `${left?.turns ?? 0} 轮`, r: `${right?.turns ?? 0} 轮` },
+    { label: '工具调用', l: `${left?.tool_calls ?? 0} 次`, r: `${right?.tool_calls ?? 0} 次` },
+    { label: '输出 Token', l: compactTok(left?.out_tokens ?? 0), r: compactTok(right?.out_tokens ?? 0) },
+    { label: '计费输入 Token', l: compactTok(left?.billed_input_tokens ?? 0), r: compactTok(right?.billed_input_tokens ?? 0) },
+    { label: '上下文占用', l: left?.context_pct !== null && left?.context_pct !== undefined ? `${left.context_pct.toFixed(1)}%` : dl?.context_pct !== null && dl?.context_pct !== undefined ? `${dl.context_pct.toFixed(1)}%` : '—', r: right?.context_pct !== null && right?.context_pct !== undefined ? `${right.context_pct.toFixed(1)}%` : dr?.context_pct !== null && dr?.context_pct !== undefined ? `${dr.context_pct.toFixed(1)}%` : '—' },
+    { label: '上下文膨胀斜率', l: slope(dl), r: slope(dr), hint: '平均每轮新增上下文 Token（模型输出 + 工具结果）' },
+    { label: '缓存命中（显式）', l: cacheHit(dl), r: cacheHit(dr), hint: '仅统计轨迹里带显式缓存字段的轮次；无显式字段时显示 —' },
+    { label: '估算消耗', l: `${fmtPoints(pointsOf(left?.cost_cny ?? 0, rate))} 点`, r: `${fmtPoints(pointsOf(right?.cost_cny ?? 0, rate))} 点`, hint: '按当前价目表估算，非官方账单' },
+    { label: '最常工具', l: [...(dl?.tool_stats ?? [])].sort((a, b) => b.calls - a.calls)[0]?.name || '—', r: [...(dr?.tool_stats ?? [])].sort((a, b) => b.calls - a.calls)[0]?.name || '—' },
+    { label: '子智能体', l: `${Math.max(0, (left?.agent_count ?? 1) - 1)} 个`, r: `${Math.max(0, (right?.agent_count ?? 1) - 1)} 个` },
+    { label: '最近活跃', l: left?.last_active || '—', r: right?.last_active || '—' },
+  ];
+  const picker = (val: string, set: (v: string) => void, label: string) => (
+    <select className="select" style={{ height: 34, fontSize: '0.88rem', minWidth: 0, flex: 1 }} value={val} onChange={(e) => set(e.target.value)} aria-label={label}>
+      {sessions.map((s) => (
+        <option key={s.session} value={s.session}>
+          {(s.title || s.session).slice(0, 32)} · {s.turns} 轮
+        </option>
+      ))}
+    </select>
+  );
+  return (
+    <div className="chart-modal" role="dialog" aria-modal="true" aria-label="双会话对比" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="glass-card" style={{ width: 'min(920px, 92vw)', maxHeight: '88vh', overflow: 'auto', padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="row-between gap-8">
+          <div className="row gap-6">
+            <Swords size={16} className="t-accent" />
+            <span style={{ fontWeight: 700, fontSize: '1.12rem' }}>双会话对比</span>
+            <span className="tiny t-muted">并排比较两个会话的成本、上下文与工具使用</span>
+          </div>
+          <button ref={closeRef} type="button" className="icon-btn" onClick={onClose} title="关闭（Esc）" aria-label="关闭双会话对比">
+            <X size={16} />
+          </button>
+        </div>
+        <div className="row gap-8" style={{ alignItems: 'center' }}>
+          {picker(leftId, setLeftId, '左侧会话')}
+          <button
+            type="button"
+            className="icon-btn"
+            style={{ width: 32, height: 32, flex: 'none' }}
+            title="交换左右会话"
+            aria-label="交换左右会话"
+            onClick={() => {
+              setLeftId(rightId);
+              setRightId(leftId);
+            }}
+          >
+            <ArrowLeftRight size={14} />
+          </button>
+          {picker(rightId, setRightId, '右侧会话')}
+        </div>
+        <div className="glass-inset" style={{ padding: 0, overflow: 'hidden' }}>
+          <table className="tbl" style={{ fontSize: '0.9rem' }}>
+            <thead>
+              <tr>
+                <th style={{ width: '36%' }}>指标</th>
+                <th style={{ width: '32%', textAlign: 'center' }}>{left ? sessionLabel(left).slice(0, 18) : '会话 A'}</th>
+                <th style={{ width: '32%', textAlign: 'center' }}>{right ? sessionLabel(right).slice(0, 18) : '会话 B'}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {metrics.map((m) => (
+                <tr key={m.label}>
+                  <td className="t-muted" title={m.hint}>{m.label}</td>
+                  <td className="mono" style={{ textAlign: 'center', fontWeight: 700 }}>{m.l}</td>
+                  <td className="mono" style={{ textAlign: 'center', fontWeight: 700 }}>{m.r}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {leftId === rightId && <div className="tiny t-muted">两侧选择了同一个会话；切换右侧下拉框即可开始对比。</div>}
+      </div>
+    </div>
+  );
+}

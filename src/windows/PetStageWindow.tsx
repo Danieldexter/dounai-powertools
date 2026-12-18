@@ -71,9 +71,11 @@ export function PetStageWindow() {
 
   const [frame, setFrame] = useState<PetFrame>(() => engRef.current!.frame());
   const [stageMode, setStageMode] = useState<StageMode>(loadMode);
-  const [muted, setMuted] = useState<boolean>(loadMuted);
+  const [muted, setMuted] = useState<boolean>(() => snapshot?.settings?.pet_muted ?? loadMuted());
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [showHint, setShowHint] = useState(true);
+  const [restTip, setRestTip] = useState<string | null>(null);
+  const restTipTimerRef = useRef<number | null>(null);
 
   const audioRef = useRef<PetAudio | null>(null);
   if (!audioRef.current) audioRef.current = new PetAudio(loadMuted());
@@ -106,6 +108,47 @@ export function PetStageWindow() {
     const t = window.setTimeout(() => setShowHint(false), 5200);
     return () => window.clearTimeout(t);
   }, []);
+
+  // 久坐 / 番茄钟提醒：连续高强度使用 ≥45 分钟（turn 间隔 ≤6 分钟且最近 10 分钟内仍在用）时豆奶伸懒腰提醒休息
+  useEffect(() => {
+    const turns = snapshot?.turns ?? [];
+    if (!turns.length || !snapshot) return;
+    const sorted = [...turns].filter((t) => t.ts > 0).sort((a, b) => a.ts - b.ts);
+    if (!sorted.length) return;
+    const latest = sorted[sorted.length - 1].ts;
+    if (snapshot.ts - latest > 10 * 60) return;
+    let earliest = latest;
+    for (let i = sorted.length - 2; i >= 0; i--) {
+      if (earliest - sorted[i].ts <= 6 * 60) earliest = sorted[i].ts;
+      else break;
+    }
+    const streakMin = (latest - earliest) / 60;
+    if (streakMin < 45) return;
+    const nowMs = Date.now();
+    let lastRemind = 0;
+    try {
+      lastRemind = Number(localStorage.getItem('dounai:pet-rest-remind') || '0');
+    } catch {
+      /* ignore */
+    }
+    if (nowMs - lastRemind < 45 * 60 * 1000) return;
+    try {
+      localStorage.setItem('dounai:pet-rest-remind', String(nowMs));
+    } catch {
+      /* ignore */
+    }
+    engRef.current?.stretch();
+    setRestTip(`已连续专注 ${Math.round(streakMin)} 分钟啦～起来伸个懒腰、喝口水吧！`);
+    if (restTipTimerRef.current) window.clearTimeout(restTipTimerRef.current);
+    restTipTimerRef.current = window.setTimeout(() => setRestTip(null), 9000);
+  }, [snapshot?.ts, snapshot?.turns, snapshot]);
+
+  useEffect(
+    () => () => {
+      if (restTipTimerRef.current) window.clearTimeout(restTipTimerRef.current);
+    },
+    []
+  );
 
   // 订阅 Rust 30Hz 舞台事件（光标物理坐标、工作区、豆包窗口矩形、退让状态）；浏览器演示退化为本地鼠标
   useEffect(() => {
@@ -338,17 +381,29 @@ export function PetStageWindow() {
     handleTap(d.region);
   };
 
+  // 托盘 / 设置里的静音开关与舞台本地状态双向同步
+  useEffect(() => {
+    const v = snapshot?.settings?.pet_muted;
+    if (typeof v !== 'boolean') return;
+    setMuted(v);
+    try {
+      localStorage.setItem(LS_MUTED, v ? '1' : '0');
+    } catch {
+      /* ignore */
+    }
+    if (audioRef.current) audioRef.current.muted = v;
+  }, [snapshot?.settings?.pet_muted]);
+
   const toggleMute = () => {
-    setMuted((m) => {
-      const next = !m;
-      try {
-        localStorage.setItem(LS_MUTED, next ? '1' : '0');
-      } catch {
-        /* ignore */
-      }
-      if (audioRef.current) audioRef.current.muted = next;
-      return next;
-    });
+    const next = !muted;
+    setMuted(next);
+    try {
+      localStorage.setItem(LS_MUTED, next ? '1' : '0');
+    } catch {
+      /* ignore */
+    }
+    if (audioRef.current) audioRef.current.muted = next;
+    void updateSettings({ pet_muted: next });
   };
 
   const eng = engRef.current!;
@@ -623,6 +678,31 @@ export function PetStageWindow() {
           }}
         >
           拖动豆奶可抛掷 · 摸摸头 · 戳肚皮 · 右键菜单 · 双击打开分析台
+        </div>
+      )}
+      {/* 久坐提醒气泡 */}
+      {restTip && (
+        <div
+          data-pet-rest-tip="1"
+          style={{
+            position: 'absolute',
+            left: '50%',
+            bottom: 62,
+            transform: 'translateX(-50%)',
+            padding: '9px 16px',
+            borderRadius: 16,
+            fontSize: '0.9rem',
+            fontWeight: 700,
+            color: 'rgb(var(--ink-rgb))',
+            background: 'rgb(var(--surface-rgb) / .88)',
+            backdropFilter: 'blur(16px)',
+            border: '1px solid rgb(var(--accent-rgb) / .38)',
+            boxShadow: '0 10px 26px rgba(0,0,0,.16)',
+            pointerEvents: 'none',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          🧘 {restTip}
         </div>
       )}
       {/* 调试辅助：屏幕阅读器可读的当前动作 */}

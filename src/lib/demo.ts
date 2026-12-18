@@ -750,7 +750,24 @@ export function buildDemoSnapshot(theme: string): SnapshotPayload {
         week: { since: DEMO_NOW - 4 * 86400, since_label: '周一 00:00', in_tok: 5_420_000, out_tok: 386_000, turns: 118, cost_cny: 0.084 },
       },
       compact_events: [
-        { id: 2, session: 'cal-261217-ht4041', ts: DEMO_NOW - 3100, from_tokens: 196_400, to_tokens: 48_200, drop_tokens: 148_200 },
+        {
+          id: 2,
+          session: 'cal-261217-ht4041',
+          ts: DEMO_NOW - 3100,
+          from_tokens: 196_400,
+          to_tokens: 48_200,
+          drop_tokens: 148_200,
+          diff: {
+            before_turns: 42,
+            after_turns: 5,
+            dropped_items: [
+              { label: '工具结果 · Read TSI 8530 标定手册', tokens: 41_200, preview: 'TSI 8530 浓度标定曲线与 AD 值采样说明…' },
+              { label: '工具结果 · PowerShell 导出 CSV', tokens: 28_600, preview: 'AD,浓度(ppm)\\n812,0\\n1024,10\\n…' },
+            ],
+            dropped_tool_files: [{ label: 'tool-results/03f2.json', tokens: 32_800, preview: 'tool-results/03f2.json · 128 KB' }],
+            note: '压缩前 42 轮 → 压缩后 5 轮；丢弃 2 条历史大上下文条目 / 1 个 tool-results 文件',
+          },
+        },
         { id: 1, session: 'cal-261217-ht4041', ts: DEMO_NOW - 26 * H, from_tokens: 182_800, to_tokens: 46_500, drop_tokens: 136_300 },
       ],
       heatmap: demoHeat,
@@ -763,6 +780,19 @@ export function buildDemoSnapshot(theme: string): SnapshotPayload {
     anomalies,
     context_audit: demoAudit(),
     compare: demoCompare(catalog),
+    tool_health: [
+      { name: 'Read', calls: 76, errors: 2, error_rate: 2.6, avg_result_tokens: 2072, result_tokens: 157_515, arg_tokens: 1652, context_share: 66.8, agents: 3 },
+      { name: 'PowerShell', calls: 36, errors: 4, error_rate: 11.1, avg_result_tokens: 289, result_tokens: 10_420, arg_tokens: 3693, context_share: 4.4, agents: 2 },
+      { name: 'Edit', calls: 39, errors: 1, error_rate: 2.6, avg_result_tokens: 24, result_tokens: 936, arg_tokens: 27_156, context_share: 0.4, agents: 2 },
+    ],
+    zombie_skills: [
+      { skill: 'lark-doc', est_tokens: 1840, agents: 2, last_seen: '2026-12-17 21:08', last_seen_ts: DEMO_NOW - 3600, sample_file: 'system/skills/lark-doc/SKILL.md' },
+      { skill: 'pdf', est_tokens: 960, agents: 1, last_seen: '2026-12-15 14:22', last_seen_ts: DEMO_NOW - 3 * 86400, sample_file: 'system/skills/pdf/SKILL.md' },
+    ],
+    projects: [
+      { project: 'E:\\CodeX\\dounai-powertools', calls: 142, errors: 5, error_rate: 3.5, cost_cny: 0.42, top_tool: 'Edit', top_tool_calls: 58, agents: 3, last_active_ts: DEMO_NOW },
+      { project: 'E:\\CodeX\\tsi-8530-calib', calls: 36, errors: 2, error_rate: 5.6, cost_cny: 0.11, top_tool: 'Read', top_tool_calls: 19, agents: 1, last_active_ts: DEMO_NOW - 7200 },
+    ],
     sessions_dir: 'C:\\Users\\…\\DoubaoWork\\User Data\\Default\\.sessions',
     version: '2.0.0',
   };

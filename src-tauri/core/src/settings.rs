@@ -164,7 +164,7 @@ pub fn apply_patch(s: &mut UserSettings, patch: &Value) -> Result<Vec<String>, S
                 }
             }
             "budget_notify" | "follow_doubao" | "acrylic" | "estimate_cache_hit" | "pet_roam"
-            | "pet_click_through" | "pet_click_open" | "always_on_top" | "auto_start" => {
+            | "pet_click_through" | "pet_click_open" | "pet_muted" | "always_on_top" | "auto_start" => {
                 if let Some(x) = bool_of(v) {
                     match k.as_str() {
                         "budget_notify" => s.budget_notify = x,
@@ -174,6 +174,7 @@ pub fn apply_patch(s: &mut UserSettings, patch: &Value) -> Result<Vec<String>, S
                         "pet_roam" => s.pet_roam = x,
                         "pet_click_through" => s.pet_click_through = x,
                         "pet_click_open" => s.pet_click_open = x,
+                        "pet_muted" => s.pet_muted = x,
                         "always_on_top" => s.always_on_top = x,
                         "auto_start" => s.auto_start = x,
                         _ => {}

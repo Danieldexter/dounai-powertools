@@ -312,6 +312,18 @@ export class PetEngine {
     }
   }
 
+  /** 久坐提醒：起身伸懒腰（复用 wake 姿态 + 音符/爱心粒子），不打断专注态判定 */
+  stretch() {
+    if (this.dragging || this.airborne) return;
+    this.start('wake', 3.4);
+    this.impulse(0.14);
+    this.sound('pat', 0.85);
+    this.hearts(2);
+    for (let i = 0; i < 2; i++) {
+      this.spawn('note', this.x + rand(-42, 42), this.y - rand(150, 188), { vx: rand(-22, 22), vy: rand(-64, -38), life: rand(1.0, 1.5), size: rand(16, 21), color: '#f0a23a' });
+    }
+  }
+
   // ---------------- 交互 ----------------
 
   poke() {

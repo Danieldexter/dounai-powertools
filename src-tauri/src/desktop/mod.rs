@@ -34,6 +34,79 @@ pub fn toggle_pet_click_through(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// 托盘快捷：切换桌宠自动漫步，并立即刷新快照推送给所有窗口。
+pub fn toggle_pet_roam(app: &AppHandle) -> Result<(), String> {
+    let (snap, next) = {
+        let st = app.state::<AppState>();
+        let mut eng = st.engine.lock().map_err(|_| "引擎锁失败".to_string())?;
+        let next = !eng.settings.pet_roam;
+        let _ = eng.save_settings(&serde_json::json!({ "pet_roam": next }))?;
+        let snap = eng.refresh(RefreshOpts {
+            chat_title: windows::foreground_chat_title(),
+            force: false,
+            now: None,
+        });
+        (snap, next)
+    };
+    let _ = app.emit("dounai://snapshot", &snap);
+    let tip = format!("dounai · 桌宠自动漫步{}", if next { "已开启" } else { "已关闭" });
+    tray::set_tooltip(app, &tip);
+    let _ = app.emit("dounai://toast", tip);
+    Ok(())
+}
+
+/// 托盘快捷：切换桌宠静音（写入 settings.pet_muted，舞台窗口监听快照同步）。
+pub fn toggle_pet_mute(app: &AppHandle) -> Result<(), String> {
+    let (snap, next) = {
+        let st = app.state::<AppState>();
+        let mut eng = st.engine.lock().map_err(|_| "引擎锁失败".to_string())?;
+        let next = !eng.settings.pet_muted;
+        let _ = eng.save_settings(&serde_json::json!({ "pet_muted": next }))?;
+        let snap = eng.refresh(RefreshOpts {
+            chat_title: windows::foreground_chat_title(),
+            force: false,
+            now: None,
+        });
+        (snap, next)
+    };
+    let _ = app.emit("dounai://snapshot", &snap);
+    let tip = format!("dounai · 桌宠{}", if next { "已静音" } else { "音效已开启" });
+    tray::set_tooltip(app, &tip);
+    let _ = app.emit("dounai://toast", tip);
+    Ok(())
+}
+
+/// 托盘快捷：在 暖瓷 / 冰瓷 / 暗曜 三套主题间循环切换并立即应用材质。
+pub fn cycle_theme(app: &AppHandle) -> Result<(), String> {
+    let (snap, next) = {
+        let st = app.state::<AppState>();
+        let mut eng = st.engine.lock().map_err(|_| "引擎锁失败".to_string())?;
+        let next = match eng.settings.theme.as_str() {
+            "warm" => "porcelain",
+            "porcelain" => "obsidian",
+            _ => "warm",
+        };
+        let _ = eng.save_settings(&serde_json::json!({ "theme": next }))?;
+        let snap = eng.refresh(RefreshOpts {
+            chat_title: windows::foreground_chat_title(),
+            force: false,
+            now: None,
+        });
+        (snap, next)
+    };
+    vibrancy::apply_theme(app, &next, snap.settings.acrylic);
+    let _ = app.emit("dounai://snapshot", &snap);
+    let label = match next {
+        "warm" => "暖瓷奶雾",
+        "porcelain" => "冰瓷浅雾",
+        _ => "暗曜磨砂",
+    };
+    let tip = format!("dounai · 主题已切换：{label}");
+    tray::set_tooltip(app, &tip);
+    let _ = app.emit("dounai://toast", tip);
+    Ok(())
+}
+
 /// 后台线程：消费 runtime 命令文件（MCP open_float_widget / open_dashboard / close_float_widget）、
 /// 监听脏标记与定时刷新快照 `dounai://snapshot`、动态应用窗口材质、更新托盘 tooltip、预算/死循环通知。
 pub fn spawn_background(app: AppHandle) {

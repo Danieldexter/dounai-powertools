@@ -86,6 +86,7 @@ pub fn run() -> Result<(), String> {
             commands::set_window_mode,
             commands::set_always_on_top,
             commands::pet_stage_hitbox,
+            commands::save_battle_card,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

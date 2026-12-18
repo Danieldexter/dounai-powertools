@@ -388,6 +388,173 @@ impl CoreEngine {
         agg_cost_cny(&ctx, agg)
     }
 
+    fn skill_name_of_skill_file(name: &str) -> Option<String> {
+        let orig = name.replace('\\', "/");
+        let low = orig.to_lowercase();
+        if !(low.contains("skill.md") || low.contains("/skills/") || low.starts_with("skills/")) {
+            return None;
+        }
+        let parts: Vec<&str> = orig.split('/').filter(|s| !s.is_empty()).collect();
+        let fname = parts.last().copied()?;
+        let raw = if fname.eq_ignore_ascii_case("skill.md") {
+            parts.get(parts.len().saturating_sub(2)).copied().unwrap_or("")
+        } else {
+            fname.rsplit_once('.').map(|(a, _)| a).unwrap_or(fname)
+        };
+        let raw = raw.trim();
+        if raw.is_empty() || raw.eq_ignore_ascii_case("skill") || raw.eq_ignore_ascii_case("skills") {
+            return None;
+        }
+        Some(raw.to_string())
+    }
+
+    fn compute_tool_health(&self, since_ts: f64) -> Vec<ToolHealthRow> {
+        let mut map: BTreeMap<String, ToolHealthRow> = BTreeMap::new();
+        for a in &self.agents {
+            if a.last_active_ts < since_ts {
+                continue;
+            }
+            for st in &a.tool_stats {
+                if st.calls <= 0 {
+                    continue;
+                }
+                let e = map
+                    .entry(st.name.clone())
+                    .or_insert_with(|| ToolHealthRow { name: st.name.clone(), ..Default::default() });
+                e.calls += st.calls;
+                e.errors += st.errors;
+                e.result_tokens += st.result_tokens;
+                e.arg_tokens += st.arg_tokens;
+                e.agents += 1;
+            }
+        }
+        let total_result: i64 = map.values().map(|r| r.result_tokens).sum::<i64>().max(1);
+        let mut rows: Vec<ToolHealthRow> = map
+            .into_values()
+            .map(|mut r| {
+                let calls = r.calls.max(1) as f64;
+                r.error_rate = ((r.errors as f64) * 1000.0 / calls).round() / 10.0;
+                r.avg_result_tokens = ((r.result_tokens as f64) / calls).round();
+                r.context_share = ((r.result_tokens as f64) * 1000.0 / total_result as f64).round() / 10.0;
+                r
+            })
+            .collect();
+        rows.sort_by(|a, b| b.result_tokens.cmp(&a.result_tokens).then(b.errors.cmp(&a.errors)).then(b.calls.cmp(&a.calls)));
+        rows.truncate(12);
+        rows
+    }
+
+    fn compute_zombie_skills(&self, since_ts: f64) -> Vec<ZombieSkillRow> {
+        // key(lowercase) -> (display, est_tokens, agents, last_ts, last_seen, sample_file)
+        let mut map: BTreeMap<String, (String, i64, i64, f64, String, String)> = BTreeMap::new();
+        let mut triggered: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for a in &self.agents {
+            if a.last_active_ts < since_ts {
+                continue;
+            }
+            let mut hay = a.skill_hits.join("\n").to_lowercase();
+            for st in &a.tool_stats {
+                hay.push('\n');
+                hay.push_str(&st.name.to_lowercase());
+            }
+            let mut seen_here: Vec<String> = Vec::new();
+            for f in &a.sys_files {
+                let Some(skill) = Self::skill_name_of_skill_file(&f.name) else { continue };
+                let key = skill.to_lowercase();
+                if hay.contains(&key) {
+                    triggered.insert(key);
+                    continue;
+                }
+                if seen_here.contains(&key) {
+                    continue;
+                }
+                seen_here.push(key.clone());
+                let e = map.entry(key).or_insert_with(|| (skill.clone(), 0, 0, 0.0, a.last_active.clone(), f.name.clone()));
+                e.1 += f.est_tokens;
+                e.2 += 1;
+                if a.last_active_ts >= e.3 {
+                    e.3 = a.last_active_ts;
+                    e.4 = a.last_active.clone();
+                    e.5 = f.name.clone();
+                }
+            }
+        }
+        let mut rows: Vec<ZombieSkillRow> = map
+            .into_iter()
+            .filter(|(k, _)| !triggered.contains(k))
+            .map(|(_, (skill, est_tokens, agents, last_ts, last_seen, sample_file))| ZombieSkillRow {
+                skill,
+                est_tokens,
+                agents,
+                last_seen,
+                last_seen_ts: last_ts,
+                sample_file,
+            })
+            .collect();
+        rows.sort_by(|a, b| b.est_tokens.cmp(&a.est_tokens).then(b.agents.cmp(&a.agents)));
+        rows.truncate(12);
+        rows
+    }
+
+    fn compute_projects(&self, since_ts: f64, agg: &HashMap<(String, String), AggRow>, fallback: Option<&str>) -> Vec<ProjectHealthRow> {
+        #[derive(Default)]
+        struct Acc {
+            calls: i64,
+            errors: i64,
+            cost_cny: f64,
+            agents: i64,
+            last_active_ts: f64,
+            tools: BTreeMap<String, i64>,
+        }
+        let mut map: BTreeMap<String, Acc> = BTreeMap::new();
+        for a in &self.agents {
+            if a.last_active_ts < since_ts || a.project_stats.is_empty() {
+                continue;
+            }
+            let acost = self.agent_cost(agg, &a.session, &a.agent, fallback);
+            let total_calls: i64 = a.project_stats.iter().map(|p| p.calls).sum::<i64>().max(1);
+            for p in &a.project_stats {
+                let e = map.entry(p.project.clone()).or_default();
+                e.calls += p.calls;
+                e.errors += p.errors;
+                e.agents += 1;
+                e.cost_cny += acost * (p.calls as f64) / (total_calls as f64);
+                if a.last_active_ts > e.last_active_ts {
+                    e.last_active_ts = a.last_active_ts;
+                }
+                for (t, c) in &p.tools {
+                    *e.tools.entry(t.clone()).or_default() += c;
+                }
+            }
+        }
+        let mut rows: Vec<ProjectHealthRow> = map
+            .into_iter()
+            .map(|(project, acc)| {
+                let (top_tool, top_tool_calls) = acc
+                    .tools
+                    .iter()
+                    .max_by_key(|(_, c)| **c)
+                    .map(|(t, c)| (t.clone(), *c))
+                    .unwrap_or_default();
+                let calls = acc.calls.max(1) as f64;
+                ProjectHealthRow {
+                    project,
+                    calls: acc.calls,
+                    errors: acc.errors,
+                    error_rate: ((acc.errors as f64) * 1000.0 / calls).round() / 10.0,
+                    cost_cny: (acc.cost_cny * 10000.0).round() / 10000.0,
+                    top_tool,
+                    top_tool_calls,
+                    agents: acc.agents,
+                    last_active_ts: acc.last_active_ts,
+                }
+            })
+            .collect();
+        rows.sort_by(|a, b| b.cost_cny.partial_cmp(&a.cost_cny).unwrap_or(std::cmp::Ordering::Equal).then(b.calls.cmp(&a.calls)));
+        rows.truncate(10);
+        rows
+    }
+
     fn main_agent_of<'a>(agents: &'a [AgentInfo], sid: &str) -> Option<&'a AgentInfo> {
         agents.iter().filter(|a| a.session == sid).max_by_key(|a| a.assistant_turns)
     }
@@ -871,6 +1038,12 @@ impl CoreEngine {
         // ---- 20 模型比价（今日）----
         let compare = compare::simulate_model_costs(&self.ctx(model.as_deref()), today_agg.in_tok, today_agg.out_tok);
 
+        // ---- P3：近 30 天工具健康 / 僵尸 Skill / 项目维度聚合 ----
+        let since30 = now - 30.0 * 86400.0;
+        let tool_health = self.compute_tool_health(since30);
+        let zombie_skills = self.compute_zombie_skills(since30);
+        let projects = self.compute_projects(since30, &agg_map, model.as_deref());
+
         // ---- Totals ----
         let totals = Totals {
             sessions: sessions.len() as i64,
@@ -904,6 +1077,9 @@ impl CoreEngine {
             anomalies,
             context_audit,
             compare,
+            tool_health,
+            zombie_skills,
+            projects,
             sessions_dir: self.paths.sessions_dir.to_string_lossy().to_string(),
             version: crate::VERSION.to_string(),
         }

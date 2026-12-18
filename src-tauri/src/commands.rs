@@ -198,3 +198,35 @@ pub async fn set_always_on_top(app: AppHandle, on: bool) -> Result<(), String> {
 pub fn pet_stage_hitbox(cx: f64, cy: f64, r: f64, dragging: bool) {
     crate::desktop::pet_stage::update_hitbox(cx, cy, r, dragging);
 }
+
+/// 保存今日战报卡 PNG：优先写入用户 Downloads，目录不存在则落到本工具 exports 目录。
+#[tauri::command]
+pub fn save_battle_card(png: Vec<u8>, filename: String) -> Result<String, String> {
+    if png.is_empty() {
+        return Err("战报图内容为空".into());
+    }
+    if png.len() > 24 * 1024 * 1024 {
+        return Err("战报图过大（>24MB）".into());
+    }
+    let safe: String = filename
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '-' })
+        .collect();
+    let mut name = if safe.trim_matches('-').is_empty() { "dounai-report.png".to_string() } else { safe };
+    if !name.to_lowercase().ends_with(".png") {
+        name.push_str(".png");
+    }
+    let downloads = std::env::var_os("USERPROFILE")
+        .map(|p| std::path::PathBuf::from(p).join("Downloads"))
+        .filter(|p| p.is_dir());
+    let dir = downloads.unwrap_or_else(|| {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        base.join("dounai-powertools").join("exports")
+    });
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建导出目录失败：{e}"))?;
+    let path = dir.join(&name);
+    std::fs::write(&path, &png).map_err(|e| format!("写入战报图失败：{e}"))?;
+    Ok(path.to_string_lossy().to_string())
+}

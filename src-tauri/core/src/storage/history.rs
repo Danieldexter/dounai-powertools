@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS turns (
 CREATE TABLE IF NOT EXISTS watermarks (session_id TEXT PRIMARY KEY, offset INTEGER, cum INTEGER, seq INTEGER);
 CREATE TABLE IF NOT EXISTS compact_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, ts REAL,
-  from_tokens INTEGER, to_tokens INTEGER, drop_tokens INTEGER
+  from_tokens INTEGER, to_tokens INTEGER, drop_tokens INTEGER,
+  diff_json TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_compact_events_ts ON compact_events(ts);
 
@@ -160,6 +161,8 @@ impl HistoryStore {
 
     fn migrate(&self) -> Result<(), String> {
         self.conn.execute_batch(SCHEMA).map_err(|e| format!("migrate: {e}"))?;
+        // 兼容旧库：为 compact_events 增量补 diff_json 列（已存在则忽略）
+        let _ = self.conn.execute("ALTER TABLE compact_events ADD COLUMN diff_json TEXT", []);
         self.conn.execute_batch(SCHEMA_SAMPLES).map_err(|e| format!("migrate samples: {e}"))?;
         self.conn
             .execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '2')", [])
@@ -233,9 +236,10 @@ impl HistoryStore {
             }
         }
         if let Some(ev) = &scan.compact {
+            let diff_json = ev.diff.as_ref().and_then(|d| serde_json::to_string(d).ok());
             tx.execute(
-                "INSERT INTO compact_events(session_id, ts, from_tokens, to_tokens, drop_tokens) VALUES (?1,?2,?3,?4,?5)",
-                params![ev.session, ev.ts, ev.from_tokens, ev.to_tokens, ev.drop_tokens],
+                "INSERT INTO compact_events(session_id, ts, from_tokens, to_tokens, drop_tokens, diff_json) VALUES (?1,?2,?3,?4,?5,?6)",
+                params![ev.session, ev.ts, ev.from_tokens, ev.to_tokens, ev.drop_tokens, diff_json],
             )?;
         }
         tx.commit()?;
@@ -600,11 +604,13 @@ impl HistoryStore {
     pub fn compact_events(&self, limit: i64) -> Vec<CompactEvent> {
         let mut out = Vec::new();
         let Ok(mut stmt) = self.conn.prepare(
-            "SELECT id, session_id, ts, from_tokens, to_tokens, drop_tokens FROM compact_events ORDER BY ts DESC, id DESC LIMIT ?1",
+            "SELECT id, session_id, ts, from_tokens, to_tokens, drop_tokens, diff_json FROM compact_events ORDER BY ts DESC, id DESC LIMIT ?1",
         ) else {
             return out;
         };
         let rows = stmt.query_map(params![limit], |r| {
+            let diff_raw: Option<String> = r.get(6).ok().flatten();
+            let diff = diff_raw.and_then(|s| serde_json::from_str::<CompactDiff>(&s).ok());
             Ok(CompactEvent {
                 id: r.get(0)?,
                 session: r.get(1)?,
@@ -612,6 +618,7 @@ impl HistoryStore {
                 from_tokens: r.get(3)?,
                 to_tokens: r.get(4)?,
                 drop_tokens: r.get(5)?,
+                diff,
             })
         });
         if let Ok(rows) = rows {

@@ -158,6 +158,8 @@ pub struct UserSettings {
     pub pet_roam: bool,
     pub pet_click_through: bool,
     pub pet_click_open: bool,
+    #[serde(default)]
+    pub pet_muted: bool,
     pub always_on_top: bool,
     /// comfortable | compact
     pub density: String,
@@ -211,6 +213,7 @@ impl Default for UserSettings {
             pet_roam: true,
             pet_click_through: false,
             pet_click_open: true,
+            pet_muted: false,
             always_on_top: true,
             density: "comfortable".into(),
             ui_scale: default_ui_scale(),
@@ -237,6 +240,82 @@ pub struct ToolStat {
     pub arg_tokens: i64,
     #[serde(default)]
     pub result_tokens: i64,
+    /// 工具结果被判定为报错的次数（用于报错率 / Token 黑洞榜）
+    #[serde(default)]
+    pub errors: i64,
+}
+
+/// 单 Agent 内按项目/工作区聚合的工具调用、报错与工具分布（由工具参数中的绝对路径提取）
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct ProjectStat {
+    pub project: String,
+    #[serde(default)]
+    pub calls: i64,
+    #[serde(default)]
+    pub errors: i64,
+    #[serde(default)]
+    pub tools: BTreeMap<String, i64>,
+}
+
+/// 近 30 天工具健康 / Token 黑洞榜行（engine 聚合，供看板展示）
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct ToolHealthRow {
+    pub name: String,
+    #[serde(default)]
+    pub calls: i64,
+    #[serde(default)]
+    pub errors: i64,
+    #[serde(default)]
+    pub error_rate: f64,
+    #[serde(default)]
+    pub avg_result_tokens: f64,
+    #[serde(default)]
+    pub result_tokens: i64,
+    #[serde(default)]
+    pub arg_tokens: i64,
+    /// 结果 Token 占全部工具结果的比例（%），即上下文污染占比
+    #[serde(default)]
+    pub context_share: f64,
+    #[serde(default)]
+    pub agents: i64,
+}
+
+/// 僵尸 Skill：近 30 天被加载进上下文却从未在工具调用参数/技能调用中出现过的技能说明
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct ZombieSkillRow {
+    pub skill: String,
+    #[serde(default)]
+    pub est_tokens: i64,
+    #[serde(default)]
+    pub agents: i64,
+    #[serde(default)]
+    pub last_seen: String,
+    #[serde(default)]
+    pub last_seen_ts: f64,
+    #[serde(default)]
+    pub sample_file: String,
+}
+
+/// 近 30 天项目 / 工作区维度聚合行
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct ProjectHealthRow {
+    pub project: String,
+    #[serde(default)]
+    pub calls: i64,
+    #[serde(default)]
+    pub errors: i64,
+    #[serde(default)]
+    pub error_rate: f64,
+    #[serde(default)]
+    pub cost_cny: f64,
+    #[serde(default)]
+    pub top_tool: String,
+    #[serde(default)]
+    pub top_tool_calls: i64,
+    #[serde(default)]
+    pub agents: i64,
+    #[serde(default)]
+    pub last_active_ts: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -318,6 +397,8 @@ pub struct AgentInfo {
     #[serde(default)]
     pub billed_input_tokens: i64,
     #[serde(default)]
+    pub cache_read_tokens: i64,
+    #[serde(default)]
     pub conversation_tokens: i64,
     #[serde(default)]
     pub context_tokens: i64,
@@ -345,11 +426,42 @@ pub struct AgentInfo {
     pub model: Option<String>,
     #[serde(default)]
     pub cost_cny: f64,
+    /// 扫描中记录到疑似“调用 Skill / 读取 SKILL.md”的参数特征（供僵尸 Skill 交叉比对）
+    #[serde(default)]
+    pub skill_hits: Vec<String>,
+    /// 按项目/工作区聚合的工具调用与报错
+    #[serde(default)]
+    pub project_stats: Vec<ProjectStat>,
 }
 
 // ---------------------------------------------------------------------------
 // SQLite 增量索引
 // ---------------------------------------------------------------------------
+
+/// 压缩前被裁掉的大上下文条目（来自旧状态的 top_items / tool-results 文件）
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct CompactDiffItem {
+    pub label: String,
+    #[serde(default)]
+    pub tokens: i64,
+    #[serde(default)]
+    pub preview: String,
+}
+
+/// 压缩前后 Diff 摘要：帮助复盘“失忆”丢了什么
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct CompactDiff {
+    #[serde(default)]
+    pub before_turns: i64,
+    #[serde(default)]
+    pub after_turns: i64,
+    #[serde(default)]
+    pub dropped_items: Vec<CompactDiffItem>,
+    #[serde(default)]
+    pub dropped_tool_files: Vec<CompactDiffItem>,
+    #[serde(default)]
+    pub note: String,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct CompactEvent {
@@ -360,6 +472,8 @@ pub struct CompactEvent {
     pub from_tokens: i64,
     pub to_tokens: i64,
     pub drop_tokens: i64,
+    #[serde(default)]
+    pub diff: Option<CompactDiff>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -902,6 +1016,15 @@ pub struct SnapshotPayload {
     pub context_audit: Option<ContextAuditReport>,
     #[serde(default)]
     pub compare: Vec<ModelCostComparison>,
+    /// 近 30 天工具健康 / Token 黑洞榜
+    #[serde(default)]
+    pub tool_health: Vec<ToolHealthRow>,
+    /// 近 30 天僵尸 Skill 体检
+    #[serde(default)]
+    pub zombie_skills: Vec<ZombieSkillRow>,
+    /// 近 30 天项目 / 工作区维度聚合
+    #[serde(default)]
+    pub projects: Vec<ProjectHealthRow>,
     #[serde(default)]
     pub sessions_dir: String,
     #[serde(default)]

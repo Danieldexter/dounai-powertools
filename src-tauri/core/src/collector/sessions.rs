@@ -29,6 +29,8 @@ pub struct AgentState {
     pub images: i64,
     pub model_out_tokens: i64,
     pub billed_input_tokens: i64,
+    #[serde(default)]
+    pub cache_read_tokens: i64,
     pub tool_stats: BTreeMap<String, ToolStat>,
     pub tool_id_names: HashMap<String, String>,
     pub cum_curve: Vec<i64>,
@@ -41,6 +43,26 @@ pub struct AgentState {
     pub prev_turn_in_tok: i64,
     pub errored_turns: Vec<i64>,
     pub anomalies: Vec<AnomalyEvent>,
+    /// 疑似 Skill 调用/读取的参数指纹（key: 工具名|小写参数截断）
+    #[serde(default)]
+    pub skill_hits: BTreeMap<String, i64>,
+    /// 按项目/工作区聚合的工具调用、报错与工具分布
+    #[serde(default)]
+    pub project_stats: BTreeMap<String, ProjectAccum>,
+    /// 最近一条 assistant 消息发起工具调用所涉及的项目（供随后 tool 报错归因）
+    #[serde(default)]
+    pub last_turn_projects: Vec<String>,
+    /// P3 新增字段（skill_hits / project_stats / tool errors / cache_read）的扫描版本；
+    /// 低于当前版本会触发一次全量重扫回填。
+    #[serde(default)]
+    pub p3_scan_v: i32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct ProjectAccum {
+    pub calls: i64,
+    pub errors: i64,
+    pub tools: BTreeMap<String, i64>,
 }
 
 /// 一次增量扫描的产物
@@ -170,6 +192,111 @@ fn collect_tool_result_files(sys_dir: &Path) -> Vec<SysFile> {
     out
 }
 
+fn project_of_path(raw: &str) -> Option<String> {
+    let raw_norm = raw.trim().trim_matches(|c| c == '"' || c == '\'').replace('/', "\\");
+    // 工具参数是 JSON 文本，Windows 路径常带转义双反斜杠；统一折叠成单反斜杠
+    let norm = raw_norm.split('\\').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\\");
+    let low = norm.to_lowercase();
+    if norm.len() < 5 {
+        return None;
+    }
+    if low.contains("\\appdata\\")
+        || low.contains("\\temp\\")
+        || low.contains(".doubao")
+        || low.contains("\\node_modules\\")
+        || low.contains("\\sessions\\")
+        || low.contains("tool-results")
+        || low.starts_with("c:\\windows")
+        || low.starts_with("c:\\program")
+        || low.starts_with("c:\\users\\")
+    {
+        return None;
+    }
+    let parts: Vec<&str> = norm.split('\\').filter(|s| !s.is_empty()).collect();
+    if parts.len() < 3 || !parts[0].ends_with(':') || parts[0].len() != 2 {
+        return None;
+    }
+    // 过滤代码片段 / 转义换行造成的伪路径：目录段不得含空白、控制字符或常见代码符号
+    for seg in &parts[1..] {
+        if seg.is_empty()
+            || seg.len() > 90
+            || seg.chars().any(|c| {
+                c.is_control()
+                    || c.is_whitespace()
+                    || matches!(c, '{' | '}' | '(' | ')' | '[' | ']' | ';' | '=' | '<' | '>' | '|' | '*' | '?' | '"' | '\'' | '`' | '#')
+            })
+        {
+            return None;
+        }
+    }
+    let first_dir = parts[1].to_lowercase();
+    if matches!(
+        first_dir.as_str(),
+        "wxwork" | "wechat" | "weixin" | "downloads" | "temp" | "windows" | "program files" | "program files (x86)" | "users" | "appdata"
+    ) {
+        return None;
+    }
+    let markers = ["src", "src-tauri", "docs", "tests", "scripts", "assets", "public", "packages", "crates", "lib", "backend", "frontend", "app"];
+    let mut cut = None;
+    for (i, p) in parts.iter().enumerate().skip(1) {
+        if markers.contains(&p.to_lowercase().as_str()) {
+            cut = Some(i);
+            break;
+        }
+    }
+    let fallback = if parts.len() >= 4 {
+        3
+    } else if parts.len() == 3 && parts[2].contains('.') {
+        2
+    } else {
+        parts.len()
+    };
+    let end = cut.map(|i| i.min(3).max(2)).unwrap_or(fallback);
+    if end < 2 {
+        return None;
+    }
+    Some(parts[..end].join("\\"))
+}
+
+/// 从工具参数中提取绝对路径所属的项目/工作区顶层目录
+pub fn extract_projects(args: &str) -> Vec<String> {
+    static PATH_RE: OnceLock<Regex> = OnceLock::new();
+    let re = PATH_RE.get_or_init(|| Regex::new(r#"[A-Za-z]:[\\/][^"'\r\n\t,;)\]}]+"#).unwrap());
+    let mut out: Vec<String> = Vec::new();
+    for m in re.find_iter(args) {
+        let raw = m.as_str().trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | ')' | ']' | '}' | '"' | '\''));
+        // 过滤 URL（如 http:// / https:// / 伪协议 p://）与紧贴在字母后的伪盘符（如 "http:" 里的 p:）
+        if raw.contains("://") {
+            continue;
+        }
+        let start_idx = m.start();
+        if start_idx > 0 {
+            let prev = args[..start_idx].chars().next_back().unwrap_or(' ');
+            if prev.is_ascii_alphanumeric() || prev == '_' {
+                continue;
+            }
+        }
+        if let Some(p) = project_of_path(raw) {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn is_skill_related(name: &str, args_low: &str) -> bool {
+    let n = name.to_lowercase();
+    n == "skill"
+        || n.contains("skill")
+        || args_low.contains("skill.md")
+        || args_low.contains("\"skill\"")
+        || args_low.contains("skill_id")
+        || args_low.contains("\\skills\\")
+        || args_low.contains("/skills/")
+}
+
 fn role_hint_of(cands: &[std::path::PathBuf]) -> String {
     for p in cands {
         let Ok(bytes) = std::fs::read(p) else { continue };
@@ -217,12 +344,42 @@ pub fn scan_agent(
     let mut state = prev.cloned().unwrap_or_default();
     let prev_cum = state.cum;
     let mut rewritten = false;
+    let mut compact_before: Option<(i64, Vec<CompactDiffItem>, Vec<CompactDiffItem>)> = None;
     if had_prev && size < state.offset {
         // trajectory 被客户端截断/重写：可能发生了上下文压缩（/compact 或自动摘要）
+        // 先记录压缩前的大上下文条目与 tool-results 文件，供压缩后 Diff 复盘
+        let dropped_items: Vec<CompactDiffItem> = state
+            .top_items
+            .iter()
+            .take(8)
+            .map(|t| CompactDiffItem {
+                label: t.label.clone(),
+                tokens: t.tokens,
+                preview: truncate_chars(&t.preview, 140),
+            })
+            .collect();
+        let dropped_tool_files: Vec<CompactDiffItem> = collect_tool_result_files(&sys_dir)
+            .into_iter()
+            .take(5)
+            .map(|f| CompactDiffItem {
+                label: f.name.clone(),
+                tokens: f.est_tokens,
+                preview: format!("{} · {} KB", f.name, (f.bytes / 1024).max(1)),
+            })
+            .collect();
+        compact_before = Some((state.assistant_turns, dropped_items, dropped_tool_files));
         rewritten = true;
         let keep_anomalies = std::mem::take(&mut state.anomalies);
         state = AgentState::default();
         state.anomalies = keep_anomalies;
+    }
+    // 旧版本缓存没有 P3 的 project_stats / skill_hits / tool errors：一次性全量重扫回填
+    const P3_SCAN_VERSION: i32 = 2;
+    if had_prev && state.p3_scan_v < P3_SCAN_VERSION {
+        let keep_anomalies = std::mem::take(&mut state.anomalies);
+        state = AgentState::default();
+        state.anomalies = keep_anomalies;
+        rewritten = true;
     }
     let backfill = !had_prev || rewritten;
 
@@ -259,6 +416,11 @@ pub fn scan_agent(
         }
     }
 
+    // 旧版本缓存没有 P3 的 project_stats / skill_hits / tool errors / cache_read：一次性全量重扫回填
+    state.p3_scan_v = P3_SCAN_VERSION;
+    if had_prev && !state.anomalies.is_empty() {
+        state_changed = true;
+    }
     // 工具报错汇总到轮次（errored 标记）
     for t in new_turns.iter_mut() {
         if t.errored {
@@ -281,6 +443,20 @@ pub fn scan_agent(
             from_tokens: prev_cum,
             to_tokens: state.cum,
             drop_tokens: prev_cum - state.cum,
+            diff: compact_before.map(|(bt, di, df)| {
+                let n_items = di.len();
+                let n_files = df.len();
+                CompactDiff {
+                    before_turns: bt,
+                    after_turns: state.assistant_turns,
+                    dropped_items: di,
+                    dropped_tool_files: df,
+                    note: format!(
+                        "压缩前 {} 轮 → 压缩后 {} 轮；丢弃 {} 条历史大上下文条目 / {} 个 tool-results 文件",
+                        bt, state.assistant_turns, n_items, n_files
+                    ),
+                }
+            }),
         };
         state.anomalies.push(AnomalyEvent {
             id: 0,
@@ -353,6 +529,7 @@ pub fn scan_agent(
         images: state.images,
         model_out_tokens: state.model_out_tokens,
         billed_input_tokens: state.billed_input_tokens,
+        cache_read_tokens: state.cache_read_tokens,
         conversation_tokens: state.cum,
         context_tokens,
         context_limit,
@@ -367,6 +544,17 @@ pub fn scan_agent(
         role_hint: role_hint_of(&[sys_dir.join("assignment.md"), agent_dir.join("assignment.md"), sess_dir.join("assignment.md")]),
         model: default_model.map(|s| s.to_string()),
         cost_cny: 0.0,
+        skill_hits: state.skill_hits.keys().cloned().collect(),
+        project_stats: state
+            .project_stats
+            .iter()
+            .map(|(project, acc)| ProjectStat {
+                project: project.clone(),
+                calls: acc.calls,
+                errors: acc.errors,
+                tools: acc.tools.clone(),
+            })
+            .collect(),
     };
 
     Some(AgentScan {
@@ -430,6 +618,7 @@ fn parse_chunk(
         let mut names: Vec<String> = Vec::new();
         let mut tool_counter: Vec<(String, i64)> = Vec::new();
         let mut sig_parts: Vec<String> = Vec::new();
+        let mut turn_projects: Vec<String> = Vec::new();
 
         for tc in &tcalls {
             let fn_obj = tc.get("function");
@@ -447,6 +636,19 @@ fn parse_chunk(
             let st = state.tool_stats.entry(name.clone()).or_insert_with(|| ToolStat { name: name.clone(), ..Default::default() });
             st.calls += 1;
             st.arg_tokens += t;
+            let low_args = args_txt.to_lowercase();
+            if is_skill_related(&name, &low_args) && state.skill_hits.len() < 300 {
+                let key = format!("{}|{}", name.to_lowercase(), truncate_chars(&low_args, 600));
+                *state.skill_hits.entry(key).or_default() += 1;
+            }
+            for proj in extract_projects(&args_txt) {
+                let acc = state.project_stats.entry(proj.clone()).or_default();
+                acc.calls += 1;
+                *acc.tools.entry(name.clone()).or_default() += 1;
+                if !turn_projects.contains(&proj) {
+                    turn_projects.push(proj);
+                }
+            }
             if let Some(id) = tc.get("id").and_then(|x| x.as_str()) {
                 if !id.is_empty() {
                     state.tool_id_names.insert(id.to_string(), name.clone());
@@ -524,6 +726,9 @@ fn parse_chunk(
                     });
                 }
                 let cache_explicit = extract_cache_tokens(&msg);
+                if let Some(c) = cache_explicit {
+                    state.cache_read_tokens += c;
+                }
                 let summary = {
                     let p = preview(&text, 84);
                     if !p.is_empty() {
@@ -561,17 +766,27 @@ fn parse_chunk(
                     let drop_n = state.steps.len() - MAX_STEPS;
                     state.steps.drain(0..drop_n);
                 }
+                state.last_turn_projects = turn_projects.clone();
             }
             "tool" => {
                 turn_seq_for_fts = state.seq.max(1);
                 state.tool_result_messages += 1;
                 let tcid = msg.get("tool_call_id").and_then(|x| x.as_str()).unwrap_or("");
+                let tool_err = is_tool_error(&text);
                 if let Some(name) = state.tool_id_names.get(tcid).cloned() {
                     if let Some(st) = state.tool_stats.get_mut(&name) {
                         st.result_tokens += total;
+                        if tool_err {
+                            st.errors += 1;
+                        }
                     }
                 }
-                if is_tool_error(&text) {
+                if tool_err {
+                    for proj in state.last_turn_projects.clone() {
+                        if let Some(acc) = state.project_stats.get_mut(&proj) {
+                            acc.errors += 1;
+                        }
+                    }
                     state.anomalies.push(AnomalyEvent {
                         id: 0,
                         session_id: session_id.to_string(),
@@ -841,6 +1056,10 @@ mod tests {
         assert_eq!(ev.from_tokens, old_cum);
         assert_eq!(ev.to_tokens, s2.state.cum);
         assert_eq!(ev.drop_tokens, old_cum - s2.state.cum);
+        let diff = ev.diff.expect("compact diff snapshot");
+        assert_eq!(diff.before_turns, s1.state.assistant_turns);
+        assert_eq!(diff.after_turns, s2.state.assistant_turns);
+        assert!(!diff.note.is_empty());
         assert!(s2.anomalies.iter().any(|a| a.kind == "compact_drop"));
         let _ = fs::remove_dir_all(&root);
     }
@@ -865,5 +1084,30 @@ mod tests {
         assert!(!is_tool_error("Command 'ls' exited with code 0. stdout: ok"));
         // 回归：长中文输出（>400 字节）不得因非字符边界切片 panic
         assert!(!is_tool_error(&format!("Exit code 0\n{}", "输出数据 ".repeat(200))));
+    }
+
+    #[test]
+    fn extracts_project_roots_from_tool_args() {
+        let args = r#"{"file_path":"E:\\CodeX\\dounai-powertools\\src\\windows\\DashboardWindow.tsx","cwd":"C:\\Users\\WH\\AppData\\Local\\Temp"}"#;
+        let ps = extract_projects(args);
+        assert_eq!(ps, vec!["E:\\CodeX\\dounai-powertools".to_string()]);
+        assert!(extract_projects(r#"{"path":"C:\\Users\\WH\\notes\\a.md"}"#).is_empty());
+        let multi = extract_projects(r#"{"a":"D:/work/proj/src/main.rs","b":"D:/work/proj/docs/readme.md"}"#);
+        assert_eq!(multi, vec!["D:\\work\\proj".to_string()]);
+        // 深层子目录归并回顶层项目根
+        let deep = extract_projects(r#"{"path":"E:\\FZH\\MyProject\\HT4041\\HT4041EA\\HT4041EA\\Application\\src\\a.cs"}"#);
+        assert_eq!(deep, vec!["E:\\FZH\\MyProject".to_string()]);
+        // URL 不得被误识别为盘符路径
+        assert!(extract_projects(r#"{"url":"http://127.0.0.1:8123/?demo=1&theme=obsidian#","api":"https://api.github.com/repos/x/y"}"#).is_empty());
+        // 代码片段里的转义换行 / 聊天软件缓存目录不得成为项目
+        assert!(extract_projects(r#"{"code":"H:\\n                    continue\\n                row = grid"}"#).is_empty());
+        assert!(extract_projects(r#"{"p":"D:\\WXWork\\1688855784254550\\FileStorage\\x.txt"}"#).is_empty());
+    }
+
+    #[test]
+    fn detects_skill_related_tool_args() {
+        assert!(is_skill_related("Read", r#"{"file_path":"c:\\x\\skills\\foo\\skill.md"}"#));
+        assert!(is_skill_related("Skill", r#"{"name":"foo"}"#));
+        assert!(!is_skill_related("Edit", r#"{"file_path":"e:\\proj\\src\\main.ts"}"#));
     }
 }

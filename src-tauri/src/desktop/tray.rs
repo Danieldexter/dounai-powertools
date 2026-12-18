@@ -13,11 +13,14 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let pet = MenuItem::with_id(app, "mode_pet", "桌宠 · 全屏舞台", true, None::<&str>)?;
     let pet_corner = MenuItem::with_id(app, "mode_pet_corner", "桌宠 · 角落小窗", true, None::<&str>)?;
     let pet_through = MenuItem::with_id(app, "toggle_pet_through", "切换桌宠穿透（Alt+Shift+W）", true, None::<&str>)?;
+    let pet_roam = MenuItem::with_id(app, "toggle_pet_roam", "切换桌宠自动漫步", true, None::<&str>)?;
+    let pet_mute = MenuItem::with_id(app, "toggle_pet_mute", "切换桌宠静音", true, None::<&str>)?;
+    let theme = MenuItem::with_id(app, "cycle_theme", "切换主题（暖瓷 / 冰瓷 / 暗曜）", true, None::<&str>)?;
     let pill = MenuItem::with_id(app, "mode_pill", "胶囊形态", true, None::<&str>)?;
     let dock = MenuItem::with_id(app, "mode_dock", "边缘光刃", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "退出 dounai Powertools", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open_panel, &open_dash, &pet, &pet_corner, &pet_through, &pill, &dock, &sep, &quit])?;
+    let menu = Menu::with_items(app, &[&open_panel, &open_dash, &pet, &pet_corner, &pet_through, &pet_roam, &pet_mute, &theme, &pill, &dock, &sep, &quit])?;
 
     let mut builder = TrayIconBuilder::with_id("main")
         .menu(&menu)
@@ -38,6 +41,15 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             }
             "toggle_pet_through" => {
                 let _ = crate::desktop::toggle_pet_click_through(app);
+            }
+            "toggle_pet_roam" => {
+                let _ = crate::desktop::toggle_pet_roam(app);
+            }
+            "toggle_pet_mute" => {
+                let _ = crate::desktop::toggle_pet_mute(app);
+            }
+            "cycle_theme" => {
+                let _ = crate::desktop::cycle_theme(app);
             }
             "mode_pill" => {
                 let _ = windows::set_mode(app, "pill");
