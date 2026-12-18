@@ -28,6 +28,26 @@ interface StageEventPayload {
 
 const LS_MODE = 'dounai:pet-stage-mode';
 const LS_MUTED = 'dounai:pet-muted';
+const LS_PET_SCALE = 'dounai:pet-scale';
+/** 角色缩放：40%–1000%，按住 Ctrl 滚动滚轮调节（悬停在豆奶身上时窗口才会接收滚轮事件） */
+const PET_SCALE_MIN = 0.4;
+const PET_SCALE_MAX = 10;
+const PET_SCALE_DEFAULT = 1;
+
+function clampPetScale(v: number): number {
+  if (!Number.isFinite(v)) return PET_SCALE_DEFAULT;
+  return Math.min(PET_SCALE_MAX, Math.max(PET_SCALE_MIN, Math.round(v * 100) / 100));
+}
+
+function loadPetScale(): number {
+  try {
+    const raw = localStorage.getItem(LS_PET_SCALE);
+    if (raw != null && raw !== '') return clampPetScale(parseFloat(raw));
+  } catch {
+    /* ignore */
+  }
+  return PET_SCALE_DEFAULT;
+}
 
 function loadMode(): StageMode {
   try {
@@ -67,8 +87,17 @@ export function PetStageWindow() {
   const petRoam = snapshot?.settings.pet_roam !== false;
   const clickThrough = snapshot?.settings.pet_click_through === true;
 
+  const [petScale, setPetScale] = useState<number>(loadPetScale);
+  const petScaleRef = useRef(petScale);
+  petScaleRef.current = petScale;
+  const [scaleHud, setScaleHud] = useState<number | null>(null);
+  const scaleHudTimerRef = useRef<number | null>(null);
+
   const engRef = useRef<PetEngine | null>(null);
-  if (!engRef.current) engRef.current = new PetEngine(window.innerWidth || 1280, window.innerHeight || 800);
+  if (!engRef.current) {
+    engRef.current = new PetEngine(window.innerWidth || 1280, window.innerHeight || 800);
+    engRef.current.setScale(petScale);
+  }
 
   const [frame, setFrame] = useState<PetFrame>(() => engRef.current!.frame());
   const [stageMode] = useState<StageMode>(loadMode);
@@ -92,6 +121,8 @@ export function PetStageWindow() {
   const lastTapRef = useRef(0);
   const lastMouseRef = useRef({ x: window.innerWidth * 0.7, y: window.innerHeight * 0.6 });
   const lastHitRef = useRef({ cx: -99999, cy: -99999, rx: -1, ry: -1, drag: false, t: 0 });
+  /** 缩小豆奶时短时保留缩小前的命中椭圆，避免鼠标还在原位置却因命中区先缩小而收不到后续滚轮事件 */
+  const zoomHitBoostRef = useRef<{ until: number; scale: number } | null>(null);
   const lastSizeRef = useRef({ w: window.innerWidth, h: window.innerHeight });
 
   // SVG 骨架：一次注入，60fps 由 PetRigDriver 直接改 CSS 变量与 data 属性（不重建 DOM）
@@ -104,7 +135,12 @@ export function PetStageWindow() {
   /** 立即向 Rust 上报命中椭圆/拖拽租约（含工作区原点偏移；心跳由主循环 ≤300ms 刷新一次） */
   const pushHitbox = useCallback((dragging: boolean) => {
     if (!isTauri) return;
-    const hc = engRef.current!.hitCenter();
+    const eng = engRef.current!;
+    const k = petScaleRef.current;
+    const nowMs = performance.now();
+    const boost = zoomHitBoostRef.current;
+    const hitK = boost && nowMs <= boost.until ? Math.max(k, boost.scale) : k;
+    const hc = { x: eng.x, y: eng.y - PET_HIT_OFFSET_Y * hitK };
     const dpr = window.devicePixelRatio || 1;
     const ev = stageEvRef.current;
     const ox = ev?.work_x ?? 0;
@@ -113,11 +149,67 @@ export function PetStageWindow() {
     void invoke('pet_stage_hitbox', {
       cx: ox + hc.x * dpr,
       cy: oy + hc.y * dpr,
-      rx: off ? 0 : PET_HIT_RX * dpr,
-      ry: off ? 0 : PET_HIT_RY * dpr,
+      rx: off ? 0 : PET_HIT_RX * hitK * dpr,
+      ry: off ? 0 : PET_HIT_RY * hitK * dpr,
       dragging,
     }).catch(() => {});
   }, []);
+
+  // Ctrl + 滚轮缩放豆奶本体（仅在鼠标悬停在豆奶命中区时舞台窗口才会接收滚轮事件）；持久化到 localStorage
+  useEffect(() => {
+    let acc = 0;
+    let lastStepAt = 0;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      // 阻止 WebView 原生页面缩放：缩放只作用于豆奶角色，不放大任何界面字体
+      e.preventDefault();
+      e.stopPropagation();
+      const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 400 : 1;
+      acc += e.deltaY * unit;
+      if (Math.abs(acc) < 16) return;
+      const now = performance.now();
+      if (now - lastStepAt < 50) return;
+      const dir = acc < 0 ? 1 : -1; // 向上滚 = 放大，向下滚 = 缩小
+      acc = 0;
+      lastStepAt = now;
+      const cur = petScaleRef.current;
+      const step = dir > 0 ? (cur < 2 ? 0.1 : cur < 4 ? 0.25 : 0.5) : cur <= 2 ? 0.1 : cur <= 4 ? 0.25 : 0.5;
+      const next = clampPetScale(cur + dir * step);
+      if (next === cur) return;
+      if (next < cur) {
+        const prevBoost = zoomHitBoostRef.current;
+        const keep = prevBoost && now <= prevBoost.until ? Math.max(prevBoost.scale, cur) : cur;
+        zoomHitBoostRef.current = { until: now + 1600, scale: keep };
+      }
+      petScaleRef.current = next;
+      engRef.current?.setScale(next);
+      setPetScale(next);
+      setShowHint(false);
+      setScaleHud(next);
+      if (scaleHudTimerRef.current != null) window.clearTimeout(scaleHudTimerRef.current);
+      scaleHudTimerRef.current = window.setTimeout(() => setScaleHud(null), 1100);
+    };
+    window.addEventListener('wheel', onWheel, { passive: false, capture: true });
+    return () => {
+      window.removeEventListener('wheel', onWheel, true);
+      if (scaleHudTimerRef.current != null) {
+        window.clearTimeout(scaleHudTimerRef.current);
+        scaleHudTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // 缩放变化时同步引擎（命中椭圆 / 活动边距 / 粒子尺寸）与本地持久化
+  useEffect(() => {
+    petScaleRef.current = petScale;
+    engRef.current?.setScale(petScale);
+    try {
+      localStorage.setItem(LS_PET_SCALE, String(petScale));
+    } catch {
+      /* ignore */
+    }
+    pushHitbox(false);
+  }, [petScale, pushHitbox]);
 
   moodRef.current = pet.mood;
   shakeRef.current = pet.shaking;
@@ -267,12 +359,19 @@ export function PetStageWindow() {
         pushHitbox(false);
       }
 
-      // 命中椭圆上报（物理屏幕坐标）；拖拽时复用租约让整个窗口可接收移动/抬起事件
-      const hc = eng.hitCenter();
+      // 命中椭圆上报（物理屏幕坐标）；随角色缩放同步扩大/缩小（缩小后短时沿用旧大椭圆保证连续滚动）
+      const k = petScaleRef.current;
+      const boost = zoomHitBoostRef.current;
+      let hitK = k;
+      if (boost) {
+        if (now <= boost.until) hitK = Math.max(k, boost.scale);
+        else zoomHitBoostRef.current = null;
+      }
+      const hc = { x: eng.x, y: eng.y - PET_HIT_OFFSET_Y * hitK };
       const ox = ev?.work_x ?? 0;
       const oy = ev?.work_y ?? 0;
       const off = clickThroughRef.current;
-      const phys = { cx: ox + hc.x * dpr, cy: oy + hc.y * dpr, rx: off ? 0 : PET_HIT_RX * dpr, ry: off ? 0 : PET_HIT_RY * dpr };
+      const phys = { cx: ox + hc.x * dpr, cy: oy + hc.y * dpr, rx: off ? 0 : PET_HIT_RX * hitK * dpr, ry: off ? 0 : PET_HIT_RY * hitK * dpr };
       const dragLease = leaseRef.current;
       const lh = lastHitRef.current;
       const moved = Math.hypot(phys.cx - lh.cx, phys.cy - lh.cy) > 3;
@@ -367,8 +466,9 @@ export function PetStageWindow() {
     if (e.button !== 0 || clickThroughRef.current) return;
     const eng = engRef.current!;
     const f = eng.frame();
-    const localY = e.clientY - (f.y - PET_BOX_H);
-    const localX = Math.abs(e.clientX - f.x);
+    const k = petScaleRef.current;
+    const localY = (e.clientY - (f.y - PET_BOX_H * k)) / k;
+    const localX = Math.abs(e.clientX - f.x) / k;
     let region: GrabInfo['region'] = 'body';
     // 贴合 3D 贴图骨架（盒 148×220）：头部约在盒内 y 13~128px、肚皮约 y 136~194px
     if (localY < 124 && localX < 60) region = 'head';
@@ -461,6 +561,7 @@ export function PetStageWindow() {
   const airLift = Math.max(0, frame.groundY - frame.y);
   const shadowScale = Math.max(0.45, 1 - Math.min(0.55, airLift / 420));
   const isPanic = frame.action === 'panic';
+  const k = petScale;
 
   return (
     <div
@@ -486,12 +587,12 @@ export function PetStageWindow() {
           style={{
             position: 'absolute',
             left: frame.x,
-            top: frame.groundY - 12,
-            width: 128,
-            height: 30,
-            marginLeft: -64,
+            top: frame.groundY - 12 * k,
+            width: 128 * k,
+            height: 30 * k,
+            marginLeft: -64 * k,
             borderRadius: '50%',
-            border: '2px solid rgba(248,113,113,.9)',
+            border: `${Math.max(2, Math.min(8, 2 * k))}px solid rgba(248,113,113,.9)`,
             boxShadow: '0 0 18px rgba(248,113,113,.55)',
             animation: 'pet-alert-ring .85s ease-out infinite',
             pointerEvents: 'none',
@@ -499,7 +600,7 @@ export function PetStageWindow() {
         />
       )}
 
-      {/* 豆奶本体：脚底坐标 (x, y) 对齐任务栏上沿 / 豆包窗口顶缘 */}
+      {/* 豆奶本体：脚底坐标 (x, y) 对齐任务栏上沿 / 豆包窗口顶缘；Ctrl+滚轮缩放围绕脚底中心放大缩小 */}
       <div
         style={{
           position: 'absolute',
@@ -507,7 +608,8 @@ export function PetStageWindow() {
           top: 0,
           width: PET_BOX_W,
           height: PET_BOX_H,
-          transform: `translate3d(${frame.x}px, ${frame.y}px, 0) translate(-50%, -100%)`,
+          transformOrigin: '50% 100%',
+          transform: `translate3d(${frame.x}px, ${frame.y}px, 0) translate(-50%, -100%) scale(${k})`,
           pointerEvents: 'none',
           willChange: 'transform',
         }}
@@ -553,7 +655,7 @@ export function PetStageWindow() {
         <div
           role="button"
           aria-label={`豆奶桌宠 · ${PET_ACTIONS_META[frame.action].label}`}
-          title={`${pet.title} · 单击逗豆奶 · 右键打开面板 · 双击打开分析台 · 拖动可抛掷`}
+          title={`${pet.title} · 单击逗豆奶 · 右键打开面板 · 双击打开分析台 · 拖动可抛掷 · Ctrl+滚轮缩放`}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={(e) => endGrab(e)}
@@ -671,7 +773,34 @@ export function PetStageWindow() {
             whiteSpace: 'nowrap',
           }}
         >
-          单击逗豆奶 · 右键打开面板 · 拖动可抛掷 · 双击打开分析台
+          单击逗豆奶 · 右键打开面板 · 拖动可抛掷 · 双击打开分析台 · Ctrl+滚轮缩放豆奶
+        </div>
+      )}
+      {/* Ctrl+滚轮缩放豆奶时的百分比提示 */}
+      {scaleHud != null && (
+        <div
+          data-pet-scale-hud="1"
+          style={{
+            position: 'absolute',
+            top: 16,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            minWidth: 74,
+            padding: '5px 12px',
+            borderRadius: 999,
+            textAlign: 'center',
+            fontSize: 12,
+            fontWeight: 700,
+            color: 'rgb(var(--ink-rgb))',
+            background: 'rgb(var(--surface-rgb) / .88)',
+            backdropFilter: 'blur(14px)',
+            border: '1px solid rgb(var(--ink-rgb) / .12)',
+            boxShadow: '0 8px 22px rgba(0,0,0,.16)',
+            pointerEvents: 'none',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          豆奶 {Math.round(petScale * 100)}%
         </div>
       )}
       {/* 久坐提醒气泡 */}

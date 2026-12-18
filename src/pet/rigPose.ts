@@ -43,9 +43,10 @@ export function moodForAction(action: PetAction, base: PetMood): PetMood {
     case 'work':
       return 'focus';
     case 'pout':
-    case 'dizzy':
     case 'drag':
       return 'warn';
+    case 'dizzy':
+      return 'question';
     case 'panic':
       return 'alert';
     case 'skid':
@@ -170,9 +171,9 @@ export function computeRigPose(frame: PetFrame, baseMood: PetMood, eyes: PetEyes
       break;
     }
     case 'think': {
-      // 歪头 + 右手扶脸旁思考，眼球上飘
+      // 歪头 + 右手抬到脸旁思考（角度让小手露在脸颊右侧，不被头发挡住），眼球上飘
       const k = sn(t * 1.9);
-      armR = -128 + k * 5;
+      armR = -108 + k * 5;
       armL = 4 + sn(t * 1.5) * 2;
       headRot = -4 + k * 2 + frame.look * 1.2;
       headY = 0.6;

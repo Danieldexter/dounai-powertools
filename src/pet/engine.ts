@@ -108,6 +108,8 @@ export class PetEngine {
   groundY = 790;
   xMin = 40;
   xMax = 1160;
+  /** 角色显示缩放倍数（Ctrl+滚轮调整，默认 1）：仅影响命中点 / 活动边距 / 粒子位置，不改变物理坐标系 */
+  scale = 1;
   patrolDir: 1 | -1 = 1;
   anchorX = 900;
   particles: PetParticle[] = [];
@@ -175,8 +177,14 @@ export class PetEngine {
     };
   }
 
+  setScale(value: number) {
+    const k = Number(value);
+    if (!Number.isFinite(k)) return;
+    this.scale = Math.max(0.4, Math.min(10, Math.round(k * 100) / 100));
+  }
+
   hitCenter(): { x: number; y: number } {
-    return { x: this.x, y: this.y - PET_HIT_OFFSET_Y };
+    return { x: this.x, y: this.y - PET_HIT_OFFSET_Y * this.scale };
   }
 
   drainSounds(): { kind: PetSound; pan: number; strength: number }[] {
@@ -211,23 +219,25 @@ export class PetEngine {
   }
 
   private dust(count = 1, power = 1, dirBias = 0) {
+    const k = this.scale;
     for (let i = 0; i < count; i++) {
-      this.spawn('dust', this.x + rand(-26, 26), this.groundY - rand(0, 6), {
-        vx: dirBias + rand(-55, 55) * power,
-        vy: rand(-65, -18) * power,
+      this.spawn('dust', this.x + rand(-26, 26) * k, this.groundY - rand(0, 6) * k, {
+        vx: dirBias + rand(-55, 55) * power * Math.sqrt(k),
+        vy: rand(-65, -18) * power * Math.sqrt(k),
         life: rand(0.4, 0.75),
-        size: rand(9, 19) * (0.8 + power * 0.3),
+        size: rand(9, 19) * (0.8 + power * 0.3) * k,
       });
     }
   }
 
   private hearts(count = 1) {
+    const k = this.scale;
     for (let i = 0; i < count; i++) {
-      this.spawn('heart', this.x + rand(-58, 58), this.y - rand(140, 180), {
-        vx: rand(-24, 24),
-        vy: rand(-62, -34),
+      this.spawn('heart', this.x + rand(-58, 58) * k, this.y - rand(140, 180) * k, {
+        vx: rand(-24, 24) * k,
+        vy: rand(-62, -34) * k,
         life: rand(0.9, 1.4),
-        size: rand(15, 24),
+        size: rand(15, 24) * k,
         color: Math.random() < 0.5 ? '#ff7d9d' : '#ff9bb2',
       });
     }
@@ -333,8 +343,9 @@ export class PetEngine {
     this.start('thumb', rand(2.2, 2.8));
     this.impulse(0.1);
     this.sound('cheer');
+    const k = this.scale;
     for (let i = 0; i < 3; i++) {
-      this.spawn('note', this.x + rand(-46, 46), this.y - rand(150, 190), { vx: rand(-26, 26), vy: rand(-70, -40), life: rand(0.9, 1.4), size: rand(15, 21), color: '#f0a23a' });
+      this.spawn('note', this.x + rand(-46, 46) * k, this.y - rand(150, 190) * k, { vx: rand(-26, 26) * k, vy: rand(-70, -40) * k, life: rand(0.9, 1.4), size: rand(15, 21) * k, color: '#f0a23a' });
     }
   }
 
@@ -345,8 +356,9 @@ export class PetEngine {
     this.impulse(0.14);
     this.sound('pat', 0.85);
     this.hearts(2);
+    const k = this.scale;
     for (let i = 0; i < 2; i++) {
-      this.spawn('note', this.x + rand(-42, 42), this.y - rand(150, 188), { vx: rand(-22, 22), vy: rand(-64, -38), life: rand(1.0, 1.5), size: rand(16, 21), color: '#f0a23a' });
+      this.spawn('note', this.x + rand(-42, 42) * k, this.y - rand(150, 188) * k, { vx: rand(-22, 22) * k, vy: rand(-64, -38) * k, life: rand(1.0, 1.5), size: rand(16, 21) * k, color: '#f0a23a' });
     }
   }
 
@@ -362,12 +374,13 @@ export class PetEngine {
       this.start('pout', 2.8);
       this.impulse(0.12);
       this.sound('pout');
-      for (let i = 0; i < 3; i++) this.spawn('sparkle', this.x + rand(-40, 40), this.y - rand(130, 180), { vx: rand(-30, 30), vy: rand(-50, -20), life: 0.7, size: rand(12, 18), color: '#f08a7a' });
+      const k = this.scale;
+      for (let i = 0; i < 3; i++) this.spawn('sparkle', this.x + rand(-40, 40) * k, this.y - rand(130, 180) * k, { vx: rand(-30, 30) * k, vy: rand(-50, -20) * k, life: 0.7, size: rand(12, 18) * k, color: '#f08a7a' });
       return;
     }
     this.impulse(0.22);
     this.sound('poke');
-    this.spawn('sparkle', this.x + rand(-30, 30), this.y - 104, { vx: rand(-22, 22), vy: rand(-55, -25), life: 0.55, size: 14, color: '#ffd27a' });
+    this.spawn('sparkle', this.x + rand(-30, 30) * this.scale, this.y - 104 * this.scale, { vx: rand(-22, 22) * this.scale, vy: rand(-55, -25) * this.scale, life: 0.55, size: 14 * this.scale, color: '#ffd27a' });
     if (!this.airborne && Math.random() < 0.4) {
       this.startJump(false);
     } else if (!this.airborne && this.action !== 'panic' && this.action !== 'dizzy') {
@@ -407,7 +420,8 @@ export class PetEngine {
     while (this.dragSamples.length > 2 && t - this.dragSamples[0].t > 0.16) this.dragSamples.shift();
     if (t - this.sweatTimer > 0.22) {
       this.sweatTimer = t;
-      this.spawn('sweat', this.x + (Math.random() < 0.5 ? -58 : 58), this.y - rand(120, 170), { vx: rand(-70, 70), vy: rand(-100, -40), life: 0.7, size: rand(7, 11) });
+      const k = this.scale;
+      this.spawn('sweat', this.x + (Math.random() < 0.5 ? -58 : 58) * k, this.y - rand(120, 170) * k, { vx: rand(-70, 70) * k, vy: rand(-100, -40) * k, life: 0.7, size: rand(7, 11) * k });
     }
   }
 
@@ -454,21 +468,24 @@ export class PetEngine {
     this.lastInput = input;
     this.simTime += dt;
     // 视线跟随光标（拖拽/腾空分支也持续更新，SVG 眼睛不会僵住）
-    this.look = clamp((input.cursorX - this.x) / 240, -1, 1);
-    this.lookY = clamp((input.cursorY - (this.y - 150)) / 220, -1, 1);
+    const k = this.scale;
+    this.look = clamp((input.cursorX - this.x) / (240 * k), -1, 1);
+    this.lookY = clamp((input.cursorY - (this.y - 150 * k)) / (220 * k), -1, 1);
 
     // 舞台地面 / 豆包窗口顶栏栖息范围（全部为 CSS px）
     const baseGround = this.h - 6;
     if (input.mode === 'perch' && input.perch) {
       const p = input.perch;
-      const gy = clamp(p.groundY, 90, this.h - 6);
+      const gy = clamp(p.groundY, 90 * k, this.h - 6);
       this.groundY = gy;
-      this.xMin = clamp(p.x0 - PET_HALF_W * 0.55, 12, this.w - 12);
-      this.xMax = clamp(p.x1 + PET_HALF_W * 0.55, this.xMin + 24, this.w - 12);
+      this.xMin = clamp(p.x0 - PET_HALF_W * 0.55 * k, 12, this.w - 12);
+      this.xMax = clamp(p.x1 + PET_HALF_W * 0.55 * k, this.xMin + 24, this.w - 12);
     } else {
       this.groundY = baseGround;
-      this.xMin = 56;
-      this.xMax = this.w - 56;
+      // 体型放大后仍保证角色主体留在屏幕内（超大时居中）
+      const edge = Math.min(this.w * 0.5, Math.max(20, 56 * k));
+      this.xMin = edge;
+      this.xMax = Math.max(edge, this.w - edge);
     }
 
     // 挤压弹簧阻尼回弹
@@ -588,7 +605,8 @@ export class PetEngine {
         this.sweatTimer -= dt;
         if (this.sweatTimer <= 0) {
           this.sweatTimer = 0.2;
-          this.spawn('sweat', this.x + (Math.random() < 0.5 ? -54 : 54), this.y - rand(130, 175), { vx: rand(-90, 90), vy: rand(-120, -40), life: 0.75, size: rand(7, 12) });
+          const k = this.scale;
+          this.spawn('sweat', this.x + (Math.random() < 0.5 ? -54 : 54) * k, this.y - rand(130, 175) * k, { vx: rand(-90, 90) * k, vy: rand(-120, -40) * k, life: 0.75, size: rand(7, 12) * k });
         }
         break;
       }
@@ -680,7 +698,8 @@ export class PetEngine {
         this.zzzTimer -= dt;
         if (this.zzzTimer <= 0) {
           this.zzzTimer = 0.95;
-          this.spawn('zzz', this.x + 42 + Math.sin(now * 1.4) * 10, this.y - 150, { vx: 16, vy: -26, life: 1.9, size: rand(14, 22) });
+          const k = this.scale;
+          this.spawn('zzz', this.x + (42 + Math.sin(now * 1.4) * 10) * k, this.y - 150 * k, { vx: 16 * k, vy: -26 * k, life: 1.9, size: rand(14, 22) * k });
           this.sound('snore', 0.8);
         }
         if (now >= this.until || input.mood === 'focus' || input.mood === 'happy' || input.mood === 'alert') {
@@ -708,7 +727,8 @@ export class PetEngine {
         this.fxTimer -= dt;
         if (this.fxTimer <= 0) {
           this.fxTimer = 0.55;
-          this.spawn('sparkle', this.x + 62, this.y - 108, { vx: rand(10, 38), vy: rand(-50, -22), life: 0.5, size: rand(8, 12), color: '#f2b05a' });
+          const k = this.scale;
+          this.spawn('sparkle', this.x + 62 * k, this.y - 108 * k, { vx: rand(10, 38) * k, vy: rand(-50, -22) * k, life: 0.5, size: rand(8, 12) * k, color: '#f2b05a' });
         }
         if (now >= this.until) this.decide(input);
         break;
@@ -719,7 +739,8 @@ export class PetEngine {
         this.fxTimer -= dt;
         if (this.fxTimer <= 0) {
           this.fxTimer = 0.38;
-          this.spawn('note', this.x + rand(-44, 44), this.y - rand(150, 190), { vx: rand(-24, 24), vy: rand(-72, -40), life: 1.1, size: rand(14, 20), color: '#e89b3c' });
+          const k = this.scale;
+          this.spawn('note', this.x + rand(-44, 44) * k, this.y - rand(150, 190) * k, { vx: rand(-24, 24) * k, vy: rand(-72, -40) * k, life: 1.1, size: rand(14, 20) * k, color: '#e89b3c' });
         }
         if (now >= this.until) this.start('idle', rand(0.6, 1.4));
         break;
@@ -762,16 +783,17 @@ export class PetEngine {
   }
 
   private spawnStars(count: number) {
+    const k = this.scale;
     const cx = this.x;
-    const cy = this.y - 168;
+    const cy = this.y - 168 * k;
     for (let i = 0; i < count; i++) {
       const a = this.simTime * 6.5 + (i * Math.PI * 2) / 3;
-      const r = 48;
+      const r = 48 * k;
       this.spawn('star', cx + Math.cos(a) * r, cy + Math.sin(a) * r * 0.38, {
-        vx: -Math.sin(a) * 220,
-        vy: Math.cos(a) * 85,
+        vx: -Math.sin(a) * 220 * k,
+        vy: Math.cos(a) * 85 * k,
         life: 0.5,
-        size: rand(13, 18),
+        size: rand(13, 18) * k,
         rot: 0,
         vr: 240,
         color: '#f4b63f',
