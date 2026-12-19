@@ -22,17 +22,17 @@ export function ToolHealthCard({ snapshot }: { snapshot: SnapshotPayload }) {
   const totalErrors = rows.reduce((a, r) => a + r.errors, 0);
   return (
     <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 9 }}>
-      <div className="row-between" style={{ marginBottom: 0 }}>
+      <div className="row-between" style={{ marginBottom: 0, gap: 8, flexWrap: 'wrap', rowGap: 2 }}>
         <div className="row gap-6">
           <Flame size={14} className="t-coral" />
-          <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>工具健康 · Token 黑洞榜</span>
+          <span style={{ fontWeight: 700, fontSize: '1.06rem', whiteSpace: 'nowrap' }}>工具健康 · Token 黑洞榜</span>
         </div>
         <span className="tiny t-muted">近 30 天 · 报错 {fmtInt(totalErrors)} 次</span>
       </div>
       {rows.length === 0 ? (
         <EmptyHint text="暂无工具调用统计数据；触发几次对话或工具调用后再来查看。" />
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 7, flex: 1, justifyContent: 'space-between' }}>
+        <div className="th-list">
           {rows.slice(0, 6).map((r, i) => (
             <div key={r.name} className="glass-inset" style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 4 }}>
               <div className="row-between gap-8">
@@ -71,10 +71,10 @@ export function ZombieSkillCard({ snapshot }: { snapshot: SnapshotPayload }) {
   const totalTok = rows.reduce((a, r) => a + r.est_tokens, 0);
   return (
     <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 9 }}>
-      <div className="row-between" style={{ marginBottom: 0 }}>
+      <div className="row-between" style={{ marginBottom: 0, gap: 8, flexWrap: 'wrap', rowGap: 2 }}>
         <div className="row gap-6">
           <ShieldAlert size={14} className="t-amber" />
-          <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>僵尸 Skill 体检</span>
+          <span style={{ fontWeight: 700, fontSize: '1.06rem', whiteSpace: 'nowrap' }}>僵尸 Skill 体检</span>
         </div>
         <span className="tiny t-muted">近 30 天 · {rows.length} 个未触发</span>
       </div>
@@ -143,12 +143,12 @@ export function ProjectsCard({ snapshot }: { snapshot: SnapshotPayload }) {
   const visible = rows.slice(0, 4);
   return (
     <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 9 }}>
-      <div className="row-between" style={{ marginBottom: 0 }}>
+      <div className="row-between" style={{ marginBottom: 0, gap: 8, flexWrap: 'wrap', rowGap: 4 }}>
         <div className="row gap-6">
           <FolderTree size={14} className="t-accent" />
-          <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>项目 / 工作区账单</span>
+          <span style={{ fontWeight: 700, fontSize: '1.06rem', whiteSpace: 'nowrap' }}>项目 / 工作区账单</span>
         </div>
-        <div className="row gap-6">
+        <div className="row gap-6" style={{ flexWrap: 'wrap', rowGap: 4 }}>
           <span className="tiny t-muted">全部会话 · {rows.length} 个项目{rows.length > 0 ? ` · 合计 ${fmtPoints(pointsOf(totalCost, rate))} 点` : ''}</span>
           <button type="button" className="btn" style={{ height: 24, fontSize: '0.82rem', padding: '0 8px' }} onClick={() => setDashView('projects')} title="查看每个项目下的全部会话与费用明细">
             查看全部 <ArrowUpRight size={12} />
@@ -263,10 +263,10 @@ export function InsightsCard({ snapshot }: { snapshot: SnapshotPayload }) {
   const shown = items.slice(0, 2);
   return (
     <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0, flex: '1 1 auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
-      <div className="row-between" style={{ marginBottom: 0 }}>
+      <div className="row-between" style={{ marginBottom: 0, gap: 8, flexWrap: 'wrap', rowGap: 2 }}>
         <div className="row gap-6">
           <Lightbulb size={14} className="t-amber" />
-          <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>一眼洞察</span>
+          <span style={{ fontWeight: 700, fontSize: '1.06rem', whiteSpace: 'nowrap' }}>一眼洞察</span>
         </div>
         <span className="tiny t-muted">近 30 天数据自动提炼</span>
       </div>
@@ -358,7 +358,7 @@ export function ProjectsView({ snapshot }: { snapshot: SnapshotPayload }) {
   };
 
   return (
-    <div style={{ width: '100%', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <div className="dash-view" style={{ width: '100%', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div className="row-between gap-8" style={{ alignItems: 'flex-end' }}>
         <div style={{ minWidth: 0 }}>
           <div className="row gap-8">
@@ -372,7 +372,7 @@ export function ProjectsView({ snapshot }: { snapshot: SnapshotPayload }) {
         <span className="tiny t-muted" style={{ flex: 'none' }}>最近刷新 {snapshot.generated_at}</span>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10 }}>
+      <div className="proj-kpi">
         <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0 }}>
           <div className="row gap-6 tiny t-muted"><FolderOpen size={13} className="t-accent" /> 项目数</div>
           <div style={{ marginTop: 6, display: 'flex', alignItems: 'baseline', gap: 6 }}>
@@ -592,6 +592,8 @@ interface BattleStats {
   outTok: number;
   cacheHit: number | null;
   costCny: number;
+  /** 按当前价目币种（CNY / USD 等）格式化后的今日花费，如 ¥1.23 / $0.17 */
+  costText: string;
   topSession: string;
   topTool: string;
   anomalies: number;
@@ -612,8 +614,31 @@ function buildBattleStats(snapshot: SnapshotPayload): BattleStats {
     (session && session.session === active.session ? session.title : null) ||
     active.title ||
     (session ? sessionLabel(session) : active.session || '—');
-  const toolStats = session?.tool_stats ?? [];
-  const topTool = [...toolStats].sort((a, b) => b.result_tokens - a.result_tokens || b.calls - a.calls)[0]?.name || '—';
+  // 今日最常工具：优先汇总当日全部会话（trend.day_sessions）的 tool_stats，避免只看当前选中会话导致口径错位；
+  // 没有当日明细时回退近 30 天 tool_health，再回退当前会话
+  const dayIds = new Set(todayDaySessions.map((d) => d.session));
+  const agg = new Map<string, { result: number; calls: number }>();
+  for (const s of snapshot.sessions) {
+    if (!dayIds.has(s.session)) continue;
+    for (const t of s.tool_stats ?? []) {
+      const cur = agg.get(t.name) ?? { result: 0, calls: 0 };
+      cur.result += t.result_tokens;
+      cur.calls += t.calls;
+      agg.set(t.name, cur);
+    }
+  }
+  let topTool = '—';
+  if (agg.size) {
+    topTool = [...agg.entries()].sort((a, b) => b[1].result - a[1].result || b[1].calls - a[1].calls)[0][0];
+  } else {
+    const th = snapshot.tool_health ?? [];
+    if (th.length) {
+      topTool = [...th].sort((a, b) => b.result_tokens - a.result_tokens || b.calls - a.calls)[0].name;
+    } else {
+      const toolStats = session?.tool_stats ?? [];
+      topTool = [...toolStats].sort((a, b) => b.result_tokens - a.result_tokens || b.calls - a.calls)[0]?.name || '—';
+    }
+  }
   const anomalies = snapshot.anomalies.filter((a) => Math.abs(a.ts - snapshot.ts) < 86400 * 1.5 && localDayKey(a.ts) === day).length;
   return {
     day,
@@ -624,6 +649,7 @@ function buildBattleStats(snapshot: SnapshotPayload): BattleStats {
     outTok: cost.today_out,
     cacheHit: cost.cache_hit_pct,
     costCny: cost.today_cny,
+    costText: money(cost.today_cny, snapshot.pricing),
     topSession,
     topTool,
     anomalies,
@@ -635,7 +661,7 @@ function buildBattleStats(snapshot: SnapshotPayload): BattleStats {
 function battleShareText(st: BattleStats, version: string): string {
   const lines = [
     `📋 今日豆包工作战报 · ${st.day}`,
-    `消耗 ${fmtPoints(st.pts)} 点（≈ ¥${st.costCny.toFixed(2)}） · ${st.turns} 轮对话`,
+    `消耗 ${fmtPoints(st.pts)} 点（≈ ${st.costText}） · ${st.turns} 轮对话`,
     `输入 ${compactTok(st.inTok)} tok / 输出 ${compactTok(st.outTok)} tok · 缓存命中 ${st.cacheHit !== null ? `${st.cacheHit.toFixed(0)}%` : '—'}`,
     `缓存省下 ${fmtPoints(st.savedPts)} 点 · 异常 ${st.anomalies} 条 · 最常工具 ${st.topTool}`,
     `主力会话：${st.topSession}`,
@@ -694,6 +720,18 @@ async function renderBattlePng(st: BattleStats, version: string, petUrl: string)
     ctx.stroke();
   };
   const font = (size: number, weight = 600) => `${weight} ${size}px "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif`;
+  /** 按实际像素宽度截断文本（中文宽字符不再靠固定 19 字截断而溢出内卡片右缘），超出时以 … 收尾 */
+  const fitText = (text: string, maxW: number): string => {
+    if (ctx.measureText(text).width <= maxW) return text;
+    let lo = 0;
+    let hi = text.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (ctx.measureText(`${text.slice(0, mid)}…`).width <= maxW) lo = mid;
+      else hi = mid - 1;
+    }
+    return `${text.slice(0, Math.max(1, lo))}…`;
+  };
   // 头部
   card(52, 48, 796, 1040, 48);
   ctx.fillStyle = '#6b4a2f';
@@ -735,7 +773,8 @@ async function renderBattlePng(st: BattleStats, version: string, petUrl: string)
     ctx.fillText(label, x + 28, y + 56);
     ctx.fillStyle = '#3d2a1c';
     ctx.font = font(48, 800);
-    ctx.fillText(val, x + 28, y + 124);
+    const statMaxW = 338 - 48;
+    ctx.fillText(fitText(val, statMaxW), x + 28, y + 124, statMaxW);
   });
   // 详情
   card(92, 726, 700, 280, 30);
@@ -752,8 +791,9 @@ async function renderBattlePng(st: BattleStats, version: string, petUrl: string)
     ctx.fillText(k, 126, y);
     ctx.fillStyle = '#4c3625';
     ctx.font = font(26, 700);
-    const clipped = v.length > 19 ? `${v.slice(0, 19)}…` : v;
-    ctx.fillText(clipped, 336, y);
+    // 内卡片右缘 x=792，留 14px 内边距：按 measureText 动态截断，按需再传 maxWidth 双保险
+    const maxTextW = 792 - 14 - 336;
+    ctx.fillText(fitText(v, maxTextW), 336, y, maxTextW);
     ctx.font = font(26, 600);
   });
   // 底部
@@ -817,9 +857,16 @@ export function BattleReportModal({ snapshot, onClose }: { snapshot: SnapshotPay
     try {
       const blob = await renderBattlePng(st, snapshot.version, idleArt);
       if (isTauri) {
+        // 改传 base64 字符串（~530KB 文本），不再把 400KB 字节展开成 40 万个 JSON 数字数组（~1.6MB）
         const bytes = new Uint8Array(await blob.arrayBuffer());
+        let bin = '';
+        const CHUNK = 0x8000;
+        for (let i = 0; i < bytes.length; i += CHUNK) {
+          bin += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+        }
+        const pngBase64 = btoa(bin);
         const saved = await invoke<string>('save_battle_card', {
-          png: Array.from(bytes),
+          pngBase64,
           filename: `dounai-report-${st.day}.png`,
         });
         toast('success', `战报卡已保存：${saved}`);

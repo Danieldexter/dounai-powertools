@@ -45,10 +45,11 @@ import {
 } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { ReactNode } from 'react';
-import type { AgentInfo, AgentSummary, ContextAuditReport, MdExportOptions, RangeKey, SearchHit, SnapshotPayload, ThemeName, TurnRow } from '../types';
+import { createPortal } from 'react-dom';
+import type { AgentInfo, AgentSummary, ContextAuditReport, MdExportOptions, RangeKey, SnapshotPayload, ThemeName, TurnRow } from '../types';
 import type { DashView } from '../store/usePowertoolsStore';
 import { activeSessionIdOf, dashboardSessionIdOf, usePowertoolsStore } from '../store/usePowertoolsStore';
-import { getAgentDetail, getContextAudit, getSubagents, isTauri, searchHistory, setWindowMode } from '../lib/api';
+import { getAgentDetail, getContextAudit, getSubagents, isTauri, setWindowMode } from '../lib/api';
 import { anomalyLabel, compactTok, flagLabel, fmtClock, fmtDateTime, fmtInt, fmtMultiplier, fmtPoints, money, parseHighlight, pct, pointsOf, relTime, roleLabel, sessionLabel } from '../lib/format';
 import { PetAvatar, derivePetState } from '../components/PetRig';
 import { PrismBar, Ring, Sparkline, ToastHost } from '../components/common';
@@ -215,9 +216,12 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
   const planTone: 'accent' | 'jade' | 'amber' | 'coral' =
     planPct === null ? 'accent' : planPct >= 100 ? 'coral' : planPct >= 80 ? 'amber' : 'jade';
   const planRemain = Math.max(0, planQuota - monthPts);
-  // 套餐续航预测：按近 7 个有消耗自然日的日均点数推算剩余额度可用天数与预计耗尽日期
+  // 套餐额度按自然月 1 日重置：续航只在「本月剩余天数」内有意义，超出则显示「本月充裕」，绝不输出跨月/跨年的无年份日期
   const runway = useMemo(() => {
     if (planQuota <= 0) return null;
+    const nowDate = new Date(snapshot.ts * 1000);
+    const monthEnd = new Date(nowDate.getFullYear(), nowDate.getMonth() + 1, 1);
+    const daysLeftInMonth = Math.max(1, Math.ceil((monthEnd.getTime() - nowDate.getTime()) / 86400000));
     const byDay = new Map<string, number>();
     for (const row of trend.daily ?? []) {
       byDay.set(row.day, (byDay.get(row.day) ?? 0) + (row.cost_cny ?? 0));
@@ -226,20 +230,34 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
       .filter(([, v]) => v > 0)
       .sort((a, b) => a[0].localeCompare(b[0]))
       .slice(-7);
-    if (days.length === 0) return { days: null as number | null, avgPts: 0, dateText: '近 7 天暂无消耗' };
+    if (days.length === 0) return { days: null as number | null, avgPts: 0, dateText: '近 7 天暂无消耗', sufficient: false, daysLeftInMonth };
     const avgCny = days.reduce((a, [, v]) => a + v, 0) / days.length;
     const avgPts = pointsOf(avgCny, rate);
-    if (avgPts <= 0) return { days: null as number | null, avgPts: 0, dateText: '近 7 天暂无消耗' };
+    if (avgPts <= 0) return { days: null as number | null, avgPts: 0, dateText: '近 7 天暂无消耗', sufficient: false, daysLeftInMonth };
     const left = Math.max(0, planQuota - monthPts);
+    if (left <= 0) return { days: 0 as number | null, avgPts, dateText: '本月额度已用完', sufficient: false, daysLeftInMonth };
     const n = left / avgPts;
+    if (n > daysLeftInMonth) {
+      // 日均消耗撑不到月底 → 本月都不会耗尽：不展示具体天数/日期
+      return {
+        days: null as number | null,
+        avgPts,
+        dateText: n > 365 ? '日均可用 > 365 天' : `按日均够用 > 本月剩余 ${daysLeftInMonth} 天`,
+        sufficient: true,
+        daysLeftInMonth,
+      };
+    }
     const d = new Date((snapshot.ts + n * 86400) * 1000);
     return {
       days: n as number | null,
       avgPts,
-      dateText: left <= 0 ? '本月额度已用完' : `预计 ${d.getMonth() + 1}月${d.getDate()}日耗尽`,
+      dateText: `预计 ${d.getMonth() + 1}月${d.getDate()}日耗尽`,
+      sufficient: false,
+      daysLeftInMonth,
     };
   }, [planQuota, monthPts, trend.daily, rate, snapshot.ts]);
-  const runwayTone = runway?.days === null || runway === null ? 'muted' : runway.days < 5 ? 'coral' : runway.days < 12 ? 'amber' : 'jade';
+  const runwayTone = runway === null || runway.days === null ? (runway?.sufficient ? 'jade' : 'muted') : runway.days < 5 ? 'coral' : runway.days < 12 ? 'amber' : 'jade';
+  const rateText = Number.isInteger(rate) ? String(rate) : String(Number(rate.toFixed(2)));
   const lastActiveTps = [...snapshot.speed.sparkline].reverse().find((p) => p.v > 0)?.v ?? 0;
   const tpsLive = snapshot.speed.tok_s > 0;
   const tps = tpsLive ? snapshot.speed.tok_s : lastActiveTps;
@@ -251,7 +269,8 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
   // 累计曲线优先用逐轮 steps（带轮次号，drop 在压缩轮可见）；退化到 cum_curve / 当前上下文
   const cumPoints: CumPoint[] = useMemo(() => {
     if (agent && agent.steps.length > 0) {
-      return agent.steps.map((s) => ({ v: s.cum, step: s.step, delta: s.assistant_tokens + s.tool_tokens }));
+      // 省略 delta，由 CumChart 按相邻点差值自动计算（压缩轮回落时浮标显示真实负增量）
+      return agent.steps.map((s) => ({ v: s.cum, step: s.step }));
     }
     if (agent && agent.cum_curve.length > 0) {
       return agent.cum_curve.map((v) => ({ v }));
@@ -274,9 +293,9 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
   const ovBars = useMemo(() => buildTrendBars(trend, { range: '30d', metric: 'tokens', rate }), [trend, rate]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      {/* 4 卡等宽 KPI：今日消耗 / 套餐额度 / 实时输出 TPS / 上下文占用 */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 12 }}>
+    <div className="dash-view" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {/* 4 卡等宽 KPI：今日消耗 / 套餐额度 / 实时输出 TPS / 上下文占用；窄容器自动折成 2×2 */}
+      <div className="ov-kpi">
         <Kpi
           icon={<Wallet size={15} />}
           label="今日消耗"
@@ -287,7 +306,7 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
           }
           sub={
             <>
-              ≈ {money(cost.today_cny, pricing)} · {cost.today_turns} 轮 · 入 {compactTok(cost.today_in)} / 出 {compactTok(cost.today_out)}
+              ≈ {money(cost.today_cny, pricing)} · {cost.today_turns} 轮 · 入{compactTok(cost.today_in)}/出{compactTok(cost.today_out)}
             </>
           }
           extra={
@@ -301,7 +320,7 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
           label="套餐额度"
           value={planQuota > 0 && planPct !== null ? pct(planPct, 1) : '未设置'}
           tone={planTone}
-          hint="套餐额度按自然月统计；1 元 = 100 点为默认换算口径，可在设置中调整"
+          hint={`套餐额度按自然月统计；当前按 1 元 = ${rateText} 点换算（默认 100 点），可在设置中调整`}
           sub={planQuota > 0 ? <>本月 {fmtPoints(monthPts)} / {fmtPoints(planQuota, 0)} 点</> : <>本月已消耗 {fmtPoints(monthPts)} 点 · 本周 {fmtPoints(weekPts)} 点</>}
           extra={
             planQuota > 0 ? (
@@ -309,23 +328,23 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
                 <div className={`progress progress--${planTone === 'jade' ? 'jade' : planTone === 'amber' ? 'amber' : planTone === 'coral' ? 'coral' : ''}`} style={{ height: 5, marginTop: 2 }}>
                   <i style={{ width: `${Math.min(100, Math.max(2, planPct ?? 0))}%` }} />
                 </div>
-                <div className="row-between tiny t-muted" style={{ marginTop: 4, gap: 6, whiteSpace: 'nowrap' }}>
-                  <span>余 <b className="mono" style={{ color: `rgb(var(--${planTone}-rgb))` }}>{fmtPoints(planRemain)}</b> 点</span>
-                  <span>1元=100点</span>
+                <div className="row-between tiny t-muted" style={{ marginTop: 4, gap: 6 }}>
+                  <span style={{ whiteSpace: 'nowrap' }}>余 <b className="mono" style={{ color: `rgb(var(--${planTone}-rgb))` }}>{fmtPoints(planRemain)}</b> 点</span>
+                  <span className="truncate" style={{ whiteSpace: 'nowrap' }}>1元={rateText}点</span>
                 </div>
                 {runway && (
                   <div
                     className="row-between tiny"
-                    style={{ marginTop: 3, gap: 6, whiteSpace: 'nowrap' }}
-                    title={`套餐续航：剩余 ${fmtPoints(planRemain)} 点 ÷ 近 7 天日均 ${fmtPoints(runway.avgPts)} 点 ≈ ${runway.days !== null ? runway.days.toFixed(1) : '—'} 天`}
+                    style={{ marginTop: 3, gap: 6 }}
+                    title={`套餐续航：剩余 ${fmtPoints(planRemain)} 点 ÷ 近 7 天日均 ${fmtPoints(runway.avgPts)} 点${runway.days !== null ? ` ≈ ${runway.days.toFixed(1)} 天` : ''} · 距下月 1 日重置还有 ${runway.daysLeftInMonth} 天`}
                   >
-                    <span className="t-muted">
+                    <span className="t-muted" style={{ whiteSpace: 'nowrap', flex: 'none' }}>
                       续航{' '}
                       <b className="mono" style={{ color: `rgb(var(--${runwayTone}-rgb))` }}>
-                        {runway.days !== null ? `${runway.days.toFixed(1)} 天` : '—'}
+                        {runway.sufficient ? '本月充裕' : runway.days !== null ? `${runway.days.toFixed(1)} 天` : '—'}
                       </b>
                     </span>
-                    <span className="t-muted truncate">{runway.dateText}</span>
+                    <span className="t-muted truncate" title={runway.dateText}>{runway.dateText}</span>
                   </div>
                 )}
               </div>
@@ -363,7 +382,7 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
             tpsPeak > 0 ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
                 <Sparkline points={snapshot.speed.sparkline} max={Math.max(tpsPeak, 1)} height={32} />
-                <span className="tiny t-muted" style={{ whiteSpace: 'nowrap' }}>峰值 {tpsPeak.toFixed(1)} TPS · 近 30 分钟采样</span>
+                <span className="tiny t-muted truncate" style={{ whiteSpace: 'nowrap' }} title={`峰值 ${tpsPeak.toFixed(1)} TPS · 近 30 分钟采样`}>峰值 {tpsPeak.toFixed(1)} TPS · 近 30 分钟采样</span>
               </div>
             ) : (
               <span className="tiny t-muted">暂无速度采样</span>
@@ -388,16 +407,16 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
         />
       </div>
 
-      {/* 第一屏下半区：上下文累计曲线 + 4 段拆解 */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: 12 }}>
+      {/* 第一屏下半区：上下文累计曲线 + 4 段拆解（等高对齐：右卡拉伸，下半区贴底） */}
+      <div className="ov-split">
         <div className="glass-card" style={{ padding: '12px 14px 10px', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-          <div className="row-between" style={{ marginBottom: 4 }}>
+          <div className="row-between" style={{ marginBottom: 4, gap: 6, flexWrap: 'wrap', rowGap: 2 }}>
             <div className="row gap-6">
               <Activity size={14} className="t-accent" />
-              <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>上下文累计曲线</span>
+              <span style={{ fontWeight: 700, fontSize: '1.06rem', whiteSpace: 'nowrap' }}>上下文累计曲线</span>
               <span className="chip" style={{ height: 20, fontSize: '0.78rem', flex: 'none' }}>{session?.agent ? '主 Agent' : '会话'}</span>
             </div>
-            <div className="row gap-8 tiny t-muted">
+            <div className="row gap-8 tiny t-muted" style={{ whiteSpace: 'nowrap' }}>
               <span>
                 {session?.turns ?? 0} 轮 · 压缩 <b style={{ color: 'rgb(var(--secondary-rgb))' }}>{compacts}</b> 次 · 上限 <b className="mono" style={{ color: 'rgb(var(--coral-rgb))' }}>{compactTok(limit)}</b>
               </span>
@@ -405,9 +424,7 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
           </div>
           <CumChart points={cumPoints} limit={limit} height={270} fill compressSeqs={compressSeqs} />
         </div>
-        <div style={{ minWidth: 0 }}>
-          <ContextBreakdownCard snapshot={snapshot} />
-        </div>
+        <ContextBreakdownCard snapshot={snapshot} />
       </div>
 
       {/* 会话统计：基础统计 + 子智能体汇总（速度块已合并至顶部 KPI） */}
@@ -424,7 +441,7 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
       </div>
 
       {/* 每步堆叠图 + 工具占用 Top */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: 12 }}>
+      <div className="ov-split">
         <div className="glass-card" style={{ padding: '12px 14px 10px', minWidth: 0 }}>
           <div className="row-between" style={{ marginBottom: 4 }}>
             <div className="row gap-6">
@@ -484,17 +501,17 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
       </div>
 
       {/* 大文件与轮次审计表 */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 10 }}>
-        <div className="glass-card" style={{ padding: '12px 14px' }}>
-          <div className="row-between" style={{ marginBottom: 8 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 10 }}>
+        <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0 }}>
+          <div className="row-between" style={{ marginBottom: 8, gap: 8, flexWrap: 'wrap', rowGap: 2 }}>
             <div className="row gap-6">
               <ListTree size={14} className="t-accent" />
-              <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>轮次审计表</span>
-              <span className="chip" style={{ height: 18, fontSize: '0.86rem' }}>{snapshot.turns.length} 轮</span>
+              <span style={{ fontWeight: 700, fontSize: '1.06rem', whiteSpace: 'nowrap' }}>轮次审计表</span>
+              <span className="chip" style={{ height: 18, fontSize: '0.86rem', flex: 'none' }}>{snapshot.turns.length} 轮</span>
             </div>
             <span className="tiny t-muted">按时间正序 · 估算值，非官方账单</span>
           </div>
-          <div ref={auditScrollRef} className="scroll-y" style={{ maxHeight: 248, borderRadius: 10, border: '1px solid rgb(var(--ink-rgb) / 0.07)' }}>
+          <div ref={auditScrollRef} className="audit-scroll">
             <table className="tbl" style={{ fontSize: '0.86rem' }}>
               <thead>
                 <tr>
@@ -518,12 +535,12 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+        <div className="ov-trio">
           <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0 }}>
-            <div className="row-between" style={{ marginBottom: 6 }}>
+            <div className="row-between" style={{ marginBottom: 6, gap: 8, flexWrap: 'wrap', rowGap: 2 }}>
               <div className="row gap-6">
                 <FileText size={13} className="t-accent" />
-                <span style={{ fontWeight: 700, fontSize: '0.9rem' }}>系统 / 技能说明文件</span>
+                <span style={{ fontWeight: 700, fontSize: '0.9rem', whiteSpace: 'nowrap' }}>系统 / 技能说明文件</span>
               </div>
               <span className="tiny t-muted">{agent?.sys_files.length ?? 0} 个</span>
             </div>
@@ -542,8 +559,8 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
                   {agent!.sys_files.map((f) => (
                     <tr key={f.name}>
                       <td className="mono truncate" style={{ maxWidth: 150 }} title={f.name}>{f.name}</td>
-                      <td className="mono t-muted" style={{ textAlign: 'right' }}>{fmtBytes(f.bytes)}</td>
-                      <td className="mono" style={{ textAlign: 'right' }}>{compactTok(f.est_tokens)}</td>
+                      <td className="mono t-muted" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>{fmtBytes(f.bytes)}</td>
+                      <td className="mono" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>{compactTok(f.est_tokens)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -552,10 +569,10 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
           </div>
 
           <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-            <div className="row-between" style={{ marginBottom: 6 }}>
+            <div className="row-between" style={{ marginBottom: 6, gap: 8, flexWrap: 'wrap', rowGap: 2 }}>
               <div className="row gap-6">
                 <FolderOpen size={13} className="t-accent" />
-                <span style={{ fontWeight: 700, fontSize: '0.9rem' }}>工具结果落盘文件</span>
+                <span style={{ fontWeight: 700, fontSize: '0.9rem', whiteSpace: 'nowrap' }}>工具结果落盘文件</span>
               </div>
               <span className="tiny t-muted">{agent?.tool_result_files.length ?? 0} 个</span>
             </div>
@@ -607,8 +624,8 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
                   {agent!.tool_result_files.map((f) => (
                     <tr key={f.name}>
                       <td className="mono truncate" style={{ maxWidth: 150 }} title={f.name}>{f.name}</td>
-                      <td className="mono t-muted" style={{ textAlign: 'right' }}>{fmtBytes(f.bytes)}</td>
-                      <td className="mono" style={{ textAlign: 'right' }}>{compactTok(f.est_tokens)}</td>
+                      <td className="mono t-muted" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>{fmtBytes(f.bytes)}</td>
+                      <td className="mono" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>{compactTok(f.est_tokens)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -617,10 +634,10 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
           </div>
 
           <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0 }}>
-            <div className="row-between" style={{ marginBottom: 6 }}>
+            <div className="row-between" style={{ marginBottom: 6, gap: 8, flexWrap: 'wrap', rowGap: 2 }}>
               <div className="row gap-6">
                 <Bot size={13} className="t-accent" />
-                <span style={{ fontWeight: 700, fontSize: '0.9rem' }}>子智能体</span>
+                <span style={{ fontWeight: 700, fontSize: '0.9rem', whiteSpace: 'nowrap' }}>子智能体</span>
               </div>
               <span className="tiny t-muted">{snapshot.active_agents.length} 个</span>
             </div>
@@ -651,13 +668,13 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
         </div>
       </div>
 
-      {/* 近 30 天用量概览（紧凑） + 会话消耗 Top */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: 12 }}>
+      {/* 近 30 天用量概览（紧凑） + 会话消耗 Top：等宽两栏，1280 下右侧表格也能整表显示 */}
+      <div className="ov-split ov-split--even">
         <div className="glass-card" style={{ padding: '12px 14px 8px', display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-          <div className="row-between" style={{ marginBottom: 4 }}>
+          <div className="row-between" style={{ marginBottom: 4, gap: 8, flexWrap: 'wrap', rowGap: 2 }}>
             <div className="row gap-6">
               <ChartColumn size={14} className="t-accent" />
-              <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>近 30 天用量</span>
+              <span style={{ fontWeight: 700, fontSize: '1.06rem', whiteSpace: 'nowrap' }}>近 30 天用量</span>
             </div>
             <span className="tiny t-muted">活跃 {trend.totals.active_days} 天 · {fmtInt(trend.totals.turns)} 轮</span>
           </div>
@@ -666,16 +683,17 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
           </div>
         </div>
         <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0 }}>
-          <div className="row-between" style={{ marginBottom: 6 }}>
+          <div className="row-between" style={{ marginBottom: 6, gap: 8 }}>
             <div className="row gap-6">
               <Sparkles size={14} className="t-accent" />
-              <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>会话消耗 Top</span>
+              <span style={{ fontWeight: 700, fontSize: '1.06rem', whiteSpace: 'nowrap' }}>会话消耗 Top</span>
             </div>
             <span className="tiny t-muted">近 30 天</span>
           </div>
           {trend.top_sessions.length === 0 ? (
             <div className="tiny t-muted" style={{ padding: '12px 0' }}>暂无会话消耗数据</div>
           ) : (
+            <div className="tbl-wrap">
             <table className="tbl" style={{ fontSize: '0.86rem' }}>
               <thead>
                 <tr>
@@ -698,6 +716,7 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
                 ))}
               </tbody>
             </table>
+            </div>
           )}
         </div>
       </div>
@@ -748,12 +767,12 @@ function SessionsView({ snapshot, selectedId, onCompare }: { snapshot: SnapshotP
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <div className="glass-card" style={{ padding: '12px 14px' }}>
-        <div className="row-between" style={{ marginBottom: 8 }}>
+    <div className="dash-view" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0 }}>
+        <div className="row-between" style={{ marginBottom: 8, gap: 8, flexWrap: 'wrap', rowGap: 4 }}>
           <div className="row gap-6">
             <ListTree size={14} className="t-accent" />
-            <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>会话列表</span>
+            <span style={{ fontWeight: 700, fontSize: '1.06rem', whiteSpace: 'nowrap' }}>会话列表</span>
             <span className="chip" style={{ height: 20, fontSize: '0.78rem', flex: 'none' }}>{snapshot.sessions.length} 个</span>
           </div>
           {onCompare && (
@@ -762,6 +781,7 @@ function SessionsView({ snapshot, selectedId, onCompare }: { snapshot: SnapshotP
             </button>
           )}
         </div>
+        <div className="tbl-wrap">
         <table className="tbl" style={{ fontSize: '0.8rem' }}>
           <thead>
             <tr>
@@ -800,7 +820,7 @@ function SessionsView({ snapshot, selectedId, onCompare }: { snapshot: SnapshotP
                       title={s.running ? '运行中' : s.active ? '当前活跃' : '已静止'}
                     />
                   </td>
-                  <td style={{ minWidth: 200 }}>
+                  <td style={{ minWidth: 140 }}>
                     <div className="row gap-5">
                       <span className="truncate" style={{ fontWeight: isSel ? 700 : 500, maxWidth: 300 }} title={s.title || s.session}>
                         {s.title || s.session}
@@ -843,13 +863,14 @@ function SessionsView({ snapshot, selectedId, onCompare }: { snapshot: SnapshotP
             })}
           </tbody>
         </table>
+        </div>
       </div>
 
       {sel && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
-          {/* 选中会话概要（全宽：6 列统计一行 + 上下文环 + 操作） */}
+          {/* 选中会话概要（全宽：6 列统计一行 + 上下文环 + 操作；窄容器折成 3 列） */}
           <div className="glass-card" style={{ padding: '13px 14px', display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
-            <div className="row-between gap-8">
+            <div className="row-between gap-8" style={{ flexWrap: 'wrap', rowGap: 4 }}>
               <div className="row gap-6" style={{ minWidth: 0 }}>
                 <Bot size={14} className="t-accent" style={{ flex: 'none' }} />
                 <span className="truncate" style={{ fontWeight: 700, fontSize: '1.06rem' }} title={sel.title || sel.session}>
@@ -857,9 +878,9 @@ function SessionsView({ snapshot, selectedId, onCompare }: { snapshot: SnapshotP
                 </span>
                 <span className="chip chip-accent" style={{ height: 18, flex: 'none' }}>当前选中</span>
               </div>
-              <span className="mono tiny t-muted" style={{ whiteSpace: 'nowrap', flex: 'none' }}>{sel.session} · agent {sel.agent}</span>
+              <span className="mono tiny t-muted" style={{ whiteSpace: 'nowrap', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>{sel.session} · agent {sel.agent}</span>
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, minmax(0, 1fr))', gap: 10 }}>
+            <div className="sess-kpi-grid">
               {[
                 ['花费', money(sel.cost_cny, snapshot.pricing)],
                 ['轮次', String(sel.turns)],
@@ -905,8 +926,8 @@ function SessionsView({ snapshot, selectedId, onCompare }: { snapshot: SnapshotP
 
           {/* 子智能体分组（全宽 7 列宽表，列间距 12px） */}
           <div className="glass-card" style={{ padding: '13px 14px', minWidth: 0 }}>
-            <div className="row-between" style={{ marginBottom: 8, gap: 10 }}>
-              <div className="row gap-6" style={{ whiteSpace: 'nowrap', minWidth: 0 }}>
+            <div className="row-between" style={{ marginBottom: 8, gap: 10, flexWrap: 'wrap', rowGap: 4 }}>
+              <div className="row gap-6" style={{ whiteSpace: 'nowrap', minWidth: 0, flexWrap: 'wrap', rowGap: 4 }}>
                 <Sparkles size={14} className="t-accent" style={{ flex: 'none' }} />
                 <span style={{ fontWeight: 700, fontSize: '1.06rem', whiteSpace: 'nowrap' }}>子智能体监控</span>
                 <span className="chip chip-jade" style={{ height: 20, fontSize: '0.78rem' }}>运行中 {groups.running.length}</span>
@@ -920,7 +941,7 @@ function SessionsView({ snapshot, selectedId, onCompare }: { snapshot: SnapshotP
                 {loadingSubs ? '正在读取子智能体…' : '该会话暂无子智能体记录（仅主 Agent 在会话目录下运行）'}
               </div>
             ) : (
-              <div style={{ overflowX: 'auto' }}>
+              <div className="tbl-wrap">
                 <table className="tbl" style={{ fontSize: '0.88rem', whiteSpace: 'nowrap' }}>
                   <thead>
                     <tr>
@@ -991,41 +1012,41 @@ function SearchView({ snapshot }: { snapshot: SnapshotPayload }) {
   const exportReport = usePowertoolsStore((s) => s.exportReport);
   const exportBundle = usePowertoolsStore((s) => s.exportBundle);
   const updateSettings = usePowertoolsStore((s) => s.updateSettings);
-  const toast = usePowertoolsStore((s) => s.toast);
-  const [q, setQ] = useState('');
-  const [scope, setScope] = useState<'global' | 'session'>('global');
-  const [results, setResults] = useState<SearchHit[] | null>(null);
-  const [searching, setSearching] = useState(false);
+  // 搜索状态统一托管到 Zustand store：命令面板（Ctrl+K）点击历史命中后写入同一份 query/scope/results，跳转过来即可直接看到结果
+  const q = usePowertoolsStore((s) => s.searchQuery);
+  const setQ = usePowertoolsStore((s) => s.setSearchQuery);
+  const scope = usePowertoolsStore((s) => s.searchScope);
+  const setScope = usePowertoolsStore((s) => s.setSearchScope);
+  const results = usePowertoolsStore((s) => s.searchResults);
+  const searching = usePowertoolsStore((s) => s.searching);
+  const runSearch = usePowertoolsStore((s) => s.runSearch);
+  const clearSearch = usePowertoolsStore((s) => s.clearSearch);
   const [opts, setOpts] = useState<MdExportOptions>({ include_tools: true, fold_tool_output: true, include_stats: true });
   const [reportRange, setReportRange] = useState<RangeKey>('7d');
 
-  const run = async () => {
-    const kw = q.trim();
-    if (!kw) return;
-    setSearching(true);
-    try {
-      const hits = await searchHistory(kw, scope === 'session' ? activeId ?? undefined : undefined, 60);
-      setResults(hits);
-    } catch (e) {
-      toast('error', '搜索失败：' + (e instanceof Error ? e.message : String(e)));
-      setResults([]);
-    } finally {
-      setSearching(false);
-    }
+  // 从导航直接进入且没有待执行查询时，默认全局范围（与旧版一致）
+  useEffect(() => {
+    if (!usePowertoolsStore.getState().searchQuery.trim()) setScope('global');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const run = () => {
+    if (!q.trim()) return;
+    void runSearch();
   };
 
   const quick = ['标定', '拟合', 'error', '压缩', '死循环', '预算'];
   const session = snapshot.session;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <div className="dash-view" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div className="glass-card" style={{ padding: '13px 14px' }}>
-        <div className="row gap-6" style={{ marginBottom: 8 }}>
+        <div className="row gap-6" style={{ marginBottom: 8, flexWrap: 'wrap', rowGap: 2 }}>
           <Search size={14} className="t-accent" />
           <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>历史全文搜索</span>
           <span className="tiny t-muted">SQLite FTS5 trigram 索引 · 支持中英文子串与多关键词 AND</span>
         </div>
-        <div className="row gap-6">
+        <div className="row gap-6" style={{ flexWrap: 'wrap', rowGap: 6 }}>
           <div style={{ position: 'relative', flex: 1, display: 'flex', alignItems: 'center' }}>
             <Search size={14} style={{ position: 'absolute', left: 10, color: 'rgb(var(--muted-rgb))', pointerEvents: 'none' }} />
             <input
@@ -1035,12 +1056,12 @@ function SearchView({ snapshot }: { snapshot: SnapshotPayload }) {
               value={q}
               onChange={(e) => setQ(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') void run();
+                if (e.key === 'Enter') run();
               }}
               aria-label="全文搜索"
             />
             {q && (
-              <button type="button" className="icon-btn icon-btn--sm" style={{ position: 'absolute', right: 4 }} onClick={() => { setQ(''); setResults(null); }} aria-label="清空">
+              <button type="button" className="icon-btn icon-btn--sm" style={{ position: 'absolute', right: 4 }} onClick={() => { clearSearch(); }} aria-label="清空">
                 ✕
               </button>
             )}
@@ -1053,7 +1074,7 @@ function SearchView({ snapshot }: { snapshot: SnapshotPayload }) {
               当前会话
             </button>
           </div>
-          <button type="button" className="btn btn-primary" style={{ height: 34, padding: '0 14px' }} onClick={() => void run()} disabled={searching || !q.trim()}>
+          <button type="button" className="btn btn-primary" style={{ height: 34, padding: '0 14px' }} onClick={() => run()} disabled={searching || !q.trim()}>
             {searching ? <LoaderCircle size={13} className="spin-slow" /> : <Search size={13} />} 搜索
           </button>
         </div>
@@ -1074,7 +1095,7 @@ function SearchView({ snapshot }: { snapshot: SnapshotPayload }) {
             <span style={{ fontWeight: 700, fontSize: '0.92rem' }}>
               搜索结果 <span className="t-accent">{results.length}</span> 条
             </span>
-            <button type="button" className="btn btn-ghost" style={{ height: 22, fontSize: '0.84rem' }} onClick={() => setResults(null)}>
+            <button type="button" className="btn btn-ghost" style={{ height: 22, fontSize: '0.84rem' }} onClick={() => usePowertoolsStore.setState({ searchResults: null })}>
               返回归档
             </button>
           </div>
@@ -1106,7 +1127,7 @@ function SearchView({ snapshot }: { snapshot: SnapshotPayload }) {
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 12 }}>
+      <div className="ov-split ov-split--even">
         {/* 导出 Markdown */}
         <div className="glass-card" style={{ padding: '13px 14px', minWidth: 0 }}>
           <div className="row gap-6" style={{ marginBottom: 8 }}>
@@ -1280,6 +1301,7 @@ function AnomaliesView({ snapshot, selectedId }: { snapshot: SnapshotPayload; se
   const kindName: Record<string, string> = { tool_result: '工具输出', memory: '记忆文件', message: '消息内容', sysfile: '系统/技能文件' };
 
   return (
+    <div className="dash-view">
     <div className="anom-layout">
       {/* 左：异常中心 */}
       <div className="anom-left">
@@ -1463,6 +1485,7 @@ function AnomaliesView({ snapshot, selectedId }: { snapshot: SnapshotPayload; se
         </div>
       </div>
     </div>
+    </div>
   );
 }
 
@@ -1593,8 +1616,8 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
   );
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10 }}>
+    <div className="dash-view" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div className="ov-kpi">
         <Kpi icon={<Activity size={15} />} label="近 30 天轮次" value={fmtInt(trend.totals.turns)} sub={`活跃 ${trend.totals.active_days} 天`} />
         <Kpi icon={<ArrowDownRight size={15} />} label="近 30 天输入 tok" value={compactTok(trend.totals.in_tok)} tone="jade" sub={`今日 ${compactTok(cost.today_in)}`} />
         <Kpi icon={<TrendingUp size={15} />} label="近 30 天输出 tok" value={compactTok(trend.totals.out_tok)} tone="amber" sub={`今日 ${compactTok(cost.today_out)}`} />
@@ -1706,16 +1729,16 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
                     <button
                       type="button"
                       className="row-between gap-8"
-                      style={{ width: '100%', padding: '9px 11px', border: 'none', background: 'transparent', color: 'inherit', cursor: diff ? 'pointer' : 'default', textAlign: 'left' }}
+                      style={{ width: '100%', padding: '9px 11px', border: 'none', background: 'transparent', color: 'inherit', cursor: diff ? 'pointer' : 'default', textAlign: 'left', flexWrap: 'nowrap' }}
                       onClick={() => diff && setOpenCompact(opened ? null : key)}
                       aria-expanded={diff ? opened : undefined}
                       title={diff ? '点击查看压缩前后 Diff 摘要' : undefined}
                     >
                       <span className="mono tiny t-muted">{fmtDateTime(e.ts)}</span>
-                      <span className="mono" style={{ fontSize: '0.86rem' }}>
+                      <span className="mono" style={{ fontSize: '0.86rem', flex: 'none', whiteSpace: 'nowrap' }}>
                         {compactTok(e.from_tokens)} <span className="t-muted">→</span> <b>{compactTok(e.to_tokens)}</b>
                         <span className="t-coral" style={{ marginLeft: 8 }}>丢弃 {compactTok(e.drop_tokens)}</span>
-                        {diff && <ChevronRight size={12} style={{ marginLeft: 6, verticalAlign: -1, transform: opened ? 'rotate(90deg)' : undefined, transition: 'transform .15s ease' }} />}
+                        {diff && <ChevronRight size={12} style={{ marginLeft: 6, verticalAlign: -1, display: 'inline-block', transform: opened ? 'rotate(90deg)' : undefined, transition: 'transform .15s ease' }} />}
                       </span>
                     </button>
                     {diff && opened && (
@@ -1779,9 +1802,9 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
                 <div className="tiny t-muted" style={{ marginTop: 4, lineHeight: 1.5 }}>
                   {planQuota > 0 && planPct !== null ? (
                     <>
-                      <span style={{ whiteSpace: 'nowrap' }}>本月已消耗 {fmtPoints(monthPts)} / {fmtPoints(planQuota, 0)} 点</span>
-                      <span style={{ whiteSpace: 'nowrap' }}> · 剩余 {fmtPoints(planRemain)} 点</span>
-                      <span style={{ whiteSpace: 'nowrap' }}> · 每月 1 日重置</span>
+                      <span>本月已消耗 {fmtPoints(monthPts)} / {fmtPoints(planQuota, 0)} 点</span>
+                      <span> · 剩余 {fmtPoints(planRemain)} 点</span>
+                      <span> · 每月 1 日重置</span>
                     </>
                   ) : snapshot.settings.daily_budget > 0
                       ? `¥${cost.today_cny.toFixed(2)} / ¥${snapshot.settings.daily_budget.toFixed(0)} · 今日 ${fmtPoints(pointsOf(cost.today_cny, rate))} 点 · 剩余 ${money(cost.remaining_cny, pricing)}`
@@ -1879,8 +1902,8 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
         activeSession={snapshot.active.session}
       />
 
-      {/* 全屏放大检视弹层：92vw × 88vh，图表按容器真实像素重绘 */}
-      {zoom && (
+      {/* 全屏放大检视弹层：92vw × 88vh，图表按容器真实像素重绘；portal 到 body，避免被 .dash-view 容器包含块限制 */}
+      {zoom && createPortal(
         <div
           className="chart-modal"
           ref={dialogRef}
@@ -1911,7 +1934,8 @@ function TrendsView({ snapshot }: { snapshot: SnapshotPayload }) {
             </div>
             {totalsRow}
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );
@@ -1982,7 +2006,10 @@ export function DashboardWindow() {
       win
         .isMaximized()
         .then((m) => {
-          if (alive) setMaximized(m);
+          if (!alive) return;
+          setMaximized(m);
+          // 最大化时把玻璃壳圆角置 0（Rust 侧同步清除 SetWindowRgn），避免四角透出桌面
+          document.documentElement.classList.toggle('win-maximized', m);
         })
         .catch(() => {});
     };
@@ -2040,7 +2067,7 @@ export function DashboardWindow() {
   if (!snapshot) {
     return (
       <div className={isTauri ? undefined : 'stage'} style={{ width: '100vw', height: '100vh', padding: isTauri ? 0 : 14, boxSizing: 'border-box' }}>
-        <div className="glass-shell" style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, borderRadius: 20 }}>
+        <div className="glass-shell" style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, borderRadius: maximized ? 0 : 20 }}>
           {error ? (
             <>
               <CircleAlert size={24} className="t-coral" />
@@ -2070,7 +2097,7 @@ export function DashboardWindow() {
 
   return (
     <div className={isTauri ? undefined : 'stage'} style={{ width: '100vw', height: '100vh', padding: isTauri ? 0 : 12, boxSizing: 'border-box' }}>
-      <div className="glass-shell" style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', borderRadius: 20 }}>
+      <div className="glass-shell" style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', borderRadius: maximized ? 0 : 20 }}>
         {/* 顶栏：侧栏折叠键 + 会话选择器 + 刷新/主题/悬浮面板 + 最小化/最大化还原/关闭到托盘 */}
         <header
           className="row gap-8"

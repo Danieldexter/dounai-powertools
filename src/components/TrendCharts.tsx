@@ -73,12 +73,29 @@ export function BarChart({
   const barW = Math.max(2, Math.min(slot * 0.62, 30));
   const ready = W > 64 && H > 44;
 
-  // X 轴标签：按可用宽度动态抽稀，首尾锚点避免被裁切
-  const maxLabels = Math.max(2, Math.floor(innerW / 52));
-  const every = Math.max(1, Math.ceil(data.length / maxLabels));
-  const labelIdx = data
-    .map((_, i) => i)
-    .filter((i) => i === 0 || i === data.length - 1 || (i % every === 0 && data.length - 1 - i >= Math.ceil(every / 2)));
+  // X 轴标签：按像素间距排版——首尾锚点 + 中间按步长抽稀，保证任意宽度下标签都不重叠、不被裁切
+  const labelW = 42;
+  const labelGap = 10;
+  const every = Math.max(1, Math.ceil(data.length / Math.max(2, Math.floor(innerW / (labelW + labelGap)))));
+  const xLabels: { i: number; x: number; anchor: 'start' | 'middle' | 'end' }[] = [];
+  if (data.length > 0) {
+    if (data.length === 1) {
+      xLabels.push({ i: 0, x: padL + slot / 2, anchor: 'middle' });
+    } else {
+      const lastIdx = data.length - 1;
+      const lastX = W - padR;
+      xLabels.push({ i: 0, x: padL, anchor: 'start' });
+      let prevRight = padL + labelW;
+      for (let i = every; i < lastIdx; i += every) {
+        const cx = padL + slot * i + slot / 2;
+        if (cx - labelW / 2 < prevRight + labelGap) continue;
+        if (cx + labelW / 2 > lastX - labelW - labelGap) continue;
+        xLabels.push({ i, x: cx, anchor: 'middle' });
+        prevRight = cx + labelW / 2;
+      }
+      xLabels.push({ i: lastIdx, x: lastX, anchor: 'end' });
+    }
+  }
 
   const hoverDatum = hover !== null && hover < data.length ? data[hover] : null;
   const tipHalf = Math.min(120, Math.max(40, W / 2 - 6));
@@ -155,16 +172,11 @@ export function BarChart({
             />
           ))}
           {/* X 轴标签 */}
-          {labelIdx.map((i) => {
-            const cx = padL + slot * i + slot / 2;
-            const anchor = n === 1 ? 'middle' : i === 0 ? 'start' : i === data.length - 1 ? 'end' : 'middle';
-            const x = n === 1 ? cx : i === 0 ? padL : i === data.length - 1 ? W - padR : cx;
-            return (
-              <text key={i} x={x} y={H - 8} textAnchor={anchor} fontSize="12" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
-                {data[i]?.label}
-              </text>
-            );
-          })}
+          {xLabels.map(({ i, x, anchor }) => (
+            <text key={i} x={x} y={H - 8} textAnchor={anchor} fontSize="12" fill="rgb(var(--muted-rgb))" fontFamily="IBM Plex Mono, monospace">
+              {data[i]?.label}
+            </text>
+          ))}
         </svg>
       )}
       {ready && hoverDatum && (

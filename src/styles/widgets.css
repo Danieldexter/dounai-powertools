@@ -797,6 +797,10 @@ mark.hl {
   font-weight: 600;
   color: rgb(var(--ink-rgb));
   cursor: default;
+  white-space: nowrap;
+}
+.set-row > :first-child {
+  flex: 1 1 auto;
 }
 .set-row .set-hint {
   display: none;
@@ -819,10 +823,10 @@ mark.hl {
     grid-template-columns: 1fr;
   }
 }
-/* 总览 P3 区块：左侧工具榜单自适应高度，右侧三卡铺满同一列，避免大片留白 */
+/* 总览 P3 区块：与上方图表行共用 1.35fr : 1fr 分栏，纵缝全线对齐；左侧工具榜单自适应高度，右侧三卡铺满同一列 */
 .p3-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
   gap: 12px;
   align-items: stretch;
 }
@@ -1311,5 +1315,300 @@ mark.hl {
 @media (max-width: 900px) {
   .cmp-grid {
     grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  }
+}
+
+/* ============ 看板响应式栅格（容器查询：按主内容实际宽度收放，不依赖窗口宽度） ============ */
+/* 各视图根节点加 .dash-view：内部栅格按主内容区真实宽度断点收拢，侧栏折叠 / 窗口缩放都能自适应 */
+.dash-view {
+  container-type: inline-size;
+  container-name: dashview;
+}
+.ov-kpi {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.ov-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: stretch;
+}
+.ov-split > * {
+  min-width: 0;
+}
+.ov-split--even {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.ov-trio {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  align-items: stretch;
+}
+.ov-trio > * {
+  min-width: 0;
+}
+.tbl-wrap {
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+}
+/* 轮次审计表：容器内可横向滚动；单元格略收窄，1120 最小窗宽下也能整表显示 */
+.audit-scroll {
+  overflow: auto;
+  max-height: 248px;
+  border-radius: 10px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.07);
+}
+.audit-scroll .tbl th,
+.audit-scroll .tbl td {
+  padding-left: 7px;
+  padding-right: 7px;
+}
+@container dashview (max-width: 1040px) {
+  .ov-kpi {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container dashview (max-width: 900px) {
+  .ov-split,
+  .ov-split--even {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container dashview (max-width: 1100px) {
+  .ov-trio {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+/* 工具健康榜：卡片被右栏拉高时，各工具行等分高度、内容垂直居中，避免行与行之间出现大段空洞 */
+.th-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.th-list > .glass-inset {
+  flex: 1 1 0;
+  justify-content: center;
+}
+/* 三小卡内的文件表：窄列下收紧左右留白，数值列不折行 */
+.ov-trio .tbl th,
+.ov-trio .tbl td {
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+/* 上下文窗口卡：与左侧累计曲线卡等高拉伸；「最近一轮输入构成」贴底，空余高度落在中段而不是卡片下方 */
+.ctx-card {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.ctx-card__foot {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+}
+.ctx-card__foot > * {
+  margin-top: 10px;
+}
+
+/* 会话统计：等宽指标瓦片（标签在上 / 数值在下，左对齐），子智能体汇总独立成一条可折叠的汇总条 */
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+.stat-tile {
+  padding: 9px 12px 10px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.stat-tile__label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 0.82rem;
+  line-height: 1.4;
+  color: rgb(var(--muted-rgb));
+}
+.stat-tile__hint {
+  display: inline-flex;
+  flex: none;
+  opacity: 0.6;
+  cursor: help;
+}
+.stat-tile__value {
+  font-size: 1.12rem;
+  font-weight: 700;
+  line-height: 1.38;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stat-tile__value--model {
+  font-size: 0.9rem;
+  letter-spacing: 0;
+}
+.stat-tile__sub {
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+.sub-summary {
+  margin-top: 10px;
+  padding: 8px 12px 10px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sub-summary[data-empty="true"] {
+  padding: 7px 12px;
+  gap: 0;
+}
+.sub-summary__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sub-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 8px 14px;
+}
+.sub-stat {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.sub-stat__label {
+  font-size: 0.78rem;
+  line-height: 1.35;
+  color: rgb(var(--muted-rgb));
+}
+.sub-stat__line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  min-width: 0;
+}
+.sub-stat__value {
+  flex: none;
+  font-size: 0.94rem;
+  font-weight: 700;
+  line-height: 1.38;
+}
+.sub-stat__sub {
+  min-width: 0;
+  max-width: 100%;
+  font-size: 0.76rem;
+  line-height: 1.55;
+  color: rgb(var(--muted-rgb));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@container dashview (max-width: 980px) {
+  .stat-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@container dashview (max-width: 640px) {
+  .stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* 会话详情 6 个指标瓦片：窄容器折成 3 列 / 2 列 */
+.sess-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+}
+@container dashview (max-width: 1000px) {
+  .sess-kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@container dashview (max-width: 560px) {
+  .sess-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* 趋势页 / 异常中心：沿用容器断点，比视口媒体查询更贴合主内容真实宽度 */
+@container dashview (max-width: 980px) {
+  .trends-mid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .trends-mid .compact-scroll {
+    flex: none;
+    height: auto;
+    max-height: 260px;
+  }
+}
+@container dashview (max-width: 960px) {
+  .anom-layout {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+    min-height: 0;
+  }
+  .anom-left > .glass-card {
+    min-height: 420px;
+  }
+  .anom-layout .anom-scroll {
+    max-height: 52vh;
+  }
+  .anom-audit {
+    overflow: visible !important;
+  }
+}
+
+/* 窄容器下表格收紧单元格留白：1120 最小窗宽时会话列表 / 子智能体监控也能整表显示，不出现半截列 */
+@container dashview (max-width: 900px) {
+  .tbl-wrap .tbl th,
+  .tbl-wrap .tbl td {
+    padding-left: 5px;
+    padding-right: 5px;
+  }
+  .tbl-wrap .tbl th:first-child,
+  .tbl-wrap .tbl td:first-child {
+    padding-left: 4px;
+  }
+  .tbl-wrap .tbl th:last-child,
+  .tbl-wrap .tbl td:last-child {
+    padding-right: 4px;
+  }
+}
+/* 总览底部「近 30 天用量 + 会话消耗 Top」等宽两栏：≤1000 容器稍微收紧表格留白 */
+@container dashview (max-width: 1000px) {
+  .ov-split--even .tbl th,
+  .ov-split--even .tbl td {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+}
+
+/* 项目统计顶部 KPI：4 卡等宽；窄容器下 2×2 折行，避免第 4 张卡单独落在第二行左角 */
+.proj-kpi {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+@container dashview (max-width: 900px) {
+  .proj-kpi {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

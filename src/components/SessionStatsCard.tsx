@@ -1,21 +1,62 @@
 import type { ReactNode } from 'react';
-import { Activity, Users } from 'lucide-react';
+import { Activity, Info, Users } from 'lucide-react';
 import type { AgentInfo, SnapshotPayload } from '../types';
 import { compactTok, fmtInt, fmtPoints, money, pct } from '../lib/format';
 
-function StatRow({ label, value, sub, title }: { label: string; value: ReactNode; sub?: ReactNode; title?: string }) {
+function StatTile({
+  label,
+  value,
+  sub,
+  hint,
+  tone,
+  valueClass,
+}: {
+  label: string;
+  value: string;
+  sub?: string;
+  hint?: string;
+  tone?: 'jade';
+  valueClass?: string;
+}) {
   return (
-    <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, padding: '5px 0', borderBottom: '1px dashed rgb(var(--ink-rgb) / 0.08)' }} title={title}>
-      <span className="t-muted" style={{ fontSize: '0.84rem', flex: 'none' }}>{label}</span>
-      <span style={{ textAlign: 'right', minWidth: 0 }}>
-        <span className="mono" style={{ fontSize: '0.9rem', fontWeight: 700 }}>{value}</span>
-        {sub && <span className="tiny t-muted" style={{ display: 'block', lineHeight: 1.35 }}>{sub}</span>}
-      </span>
+    <div className="glass-inset stat-tile">
+      <div className="stat-tile__label">
+        <span className="truncate">{label}</span>
+        {hint && (
+          <span className="stat-tile__hint" title={hint} aria-label={hint}>
+            <Info size={11} />
+          </span>
+        )}
+      </div>
+      <div
+        className={`mono stat-tile__value${valueClass ? ` ${valueClass}` : ''}`}
+        style={tone ? { color: `rgb(var(--${tone}-rgb))` } : undefined}
+        title={value}
+      >
+        {value}
+      </div>
+      {sub && (
+        <div className="stat-tile__sub t-muted truncate" title={sub}>
+          {sub}
+        </div>
+      )}
     </div>
   );
 }
 
-/** 会话统计卡：基础统计（轮次/步数、模型、累计 Token、参考费用、缓存命中）+ 子智能体汇总；输出速度已提至顶部 KPI，不再重复展示 */
+function SubStat({ label, value, sub }: { label: string; value: ReactNode; sub?: ReactNode }) {
+  return (
+    <div className="sub-stat">
+      <div className="sub-stat__label">{label}</div>
+      <div className="sub-stat__line">
+        <span className="mono sub-stat__value">{value}</span>
+        {sub && <span className="sub-stat__sub">{sub}</span>}
+      </div>
+    </div>
+  );
+}
+
+/** 会话统计卡：基础指标瓦片（轮次/步数、模型、累计 Token、参考费用、缓存命中）+ 子智能体汇总条；输出速度已提至顶部 KPI，不再重复展示 */
 export function SessionStatsCard({ snapshot, agent }: { snapshot: SnapshotPayload; agent: AgentInfo | null }) {
   const { session, pricing, settings, cost } = snapshot;
   if (!session) return null;
@@ -28,6 +69,7 @@ export function SessionStatsCard({ snapshot, agent }: { snapshot: SnapshotPayloa
   const totalTok = inTok + outTok;
   const sessionPts = (cost.session_cny || 0) * rate;
   const modelLabel = session.model || snapshot.model || '未识别';
+  const cacheHit = session.context.cache_hit_pct !== null ? session.context.cache_hit_pct : cost.cache_hit_pct;
 
   const sid = session.session;
   const subs = snapshot.active_agents.filter((a) => !a.is_main && a.session_id === sid);
@@ -47,53 +89,42 @@ export function SessionStatsCard({ snapshot, agent }: { snapshot: SnapshotPayloa
 
   return (
     <div className="glass-card" style={{ padding: '12px 14px', minWidth: 0 }}>
-      <div className="row-between" style={{ marginBottom: 9 }}>
-        <div className="row gap-6">
-          <Activity size={15} className="t-accent" />
-          <span style={{ fontWeight: 700, fontSize: '1.06rem' }}>会话统计</span>
-          <span className="chip" style={{ height: 20, fontSize: '0.72rem' }}>{session.agent ? '当前主 Agent' : '当前会话'}</span>
+      <div className="row-between" style={{ marginBottom: 9, gap: 8, flexWrap: 'wrap', rowGap: 4 }}>
+        <div className="row gap-6" style={{ minWidth: 0 }}>
+          <Activity size={15} className="t-accent" style={{ flex: 'none' }} />
+          <span style={{ fontWeight: 700, fontSize: '1.06rem', whiteSpace: 'nowrap' }}>会话统计</span>
+          <span className="chip" style={{ height: 20, fontSize: '0.72rem', flex: 'none' }}>{session.agent ? '当前主 Agent' : '当前会话'}</span>
         </div>
         <span className="tiny t-muted">本地只读解析 · 费用/速度为估算口径</span>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10 }}>
-        {/* 基础统计 */}
-        <div className="glass-inset" style={{ padding: '8px 12px 9px', minWidth: 0 }}>
-          <StatRow label="轮次 / 步数" value={`${fmtInt(session.turns)} / ${fmtInt(steps)}`} title="步数 = 助手轮次 + 工具结果消息 + 用户消息" />
-          <StatRow label="实际模型" value={<span style={{ fontSize: '0.86rem' }} title={modelLabel}>{modelLabel}</span>} sub="本地客户端识别，隐藏路由以官方为准" />
-          <StatRow label="累计 Token" value={compactTok(totalTok)} sub={`入 ${compactTok(inTok)} / 出 ${compactTok(outTok)}`} />
-          <StatRow label="参考费用" value={money(cost.session_cny, pricing)} sub={`≈ ${fmtPoints(sessionPts)} 点`} title="按本地价目表估算，不是官方账单" />
-          <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, paddingTop: 6 }}>
-            <span className="t-muted" style={{ fontSize: '0.84rem' }}>缓存命中</span>
-            <span className="mono" style={{ fontSize: '0.9rem', fontWeight: 700, color: 'rgb(var(--jade-rgb))' }}>
-              {session.context.cache_hit_pct !== null ? pct(session.context.cache_hit_pct, 1) : cost.cache_hit_pct !== null ? pct(cost.cache_hit_pct, 1) : '—'}
-            </span>
-          </div>
-        </div>
+      {/* 基础指标：标签统一在上、数值统一在下，左对齐等宽排布，宽屏一行 5 块、窄屏自动折成 3 列 */}
+      <div className="stat-grid">
+        <StatTile label="轮次 / 步数" value={`${fmtInt(session.turns)} / ${fmtInt(steps)}`} hint="步数 = 助手轮次 + 工具结果消息 + 用户消息" />
+        <StatTile label="实际模型" value={modelLabel} valueClass="stat-tile__value--model" hint="本地客户端识别，隐藏路由以官方为准" />
+        <StatTile label="累计 Token" value={compactTok(totalTok)} sub={`入 ${compactTok(inTok)} / 出 ${compactTok(outTok)}`} />
+        <StatTile label="参考费用" value={money(cost.session_cny, pricing)} sub={`≈ ${fmtPoints(sessionPts)} 点`} hint="按本地价目表估算，不是官方账单" />
+        <StatTile label="缓存命中" value={cacheHit !== null ? pct(cacheHit, 1) : '—'} tone="jade" />
+      </div>
 
-        {/* 子智能体汇总 */}
-        <div className="glass-inset" style={{ padding: '8px 12px 9px', minWidth: 0 }}>
-          <div className="row-between" style={{ marginBottom: 2 }}>
-            <span className="row gap-5" style={{ fontWeight: 700, fontSize: '0.9rem' }}>
-              <Users size={14} className="t-accent" /> 子智能体汇总
-            </span>
-            <span className="chip" style={{ height: 20, fontSize: '0.72rem' }}>{subs.length} 个</span>
-          </div>
-          {subs.length === 0 ? (
-            <div className="tiny t-muted" style={{ padding: '14px 0 8px' }}>当前会话没有子智能体记录</div>
-          ) : (
-            <>
-              <StatRow label="子智能体 Token" value={compactTok(subTok)} sub={`入 ${compactTok(subIn)} / 出 ${compactTok(subOut)}`} />
-              <StatRow label="含子智能体总计" value={compactTok(totalTok + subTok)} sub={`主 ${compactTok(totalTok)} + 子 ${compactTok(subTok)}`} />
-              <StatRow label="请求 / 工具调用" value={`${fmtInt(subTurns)} / ${fmtInt(subTools)}`} />
-              <StatRow label="缓存命中" value={cacheSub !== null ? pct(cacheSub, 1) : '—'} />
-              <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, paddingTop: 6 }}>
-                <span className="t-muted" style={{ fontSize: '0.84rem' }}>子智能体费用</span>
-                <span className="mono" style={{ fontSize: '0.9rem', fontWeight: 700 }}>{money(subCost, pricing)}</span>
-              </div>
-            </>
-          )}
+      {/* 子智能体汇总：有记录时分项列出；无记录时收成单行提示，不再撑出大片空白 */}
+      <div className="glass-inset sub-summary" data-empty={subs.length === 0}>
+        <div className="sub-summary__head">
+          <span className="row gap-5" style={{ fontWeight: 700, fontSize: '0.9rem' }}>
+            <Users size={14} className="t-accent" /> 子智能体汇总
+            <span className="chip" style={{ height: 20, fontSize: '0.72rem', marginLeft: 2 }}>{subs.length} 个</span>
+          </span>
+          {subs.length === 0 && <span className="tiny t-muted">当前会话没有子智能体记录</span>}
         </div>
+        {subs.length > 0 && (
+          <div className="sub-stats">
+            <SubStat label="子智能体 Token" value={compactTok(subTok)} sub={`入 ${compactTok(subIn)} / 出 ${compactTok(subOut)}`} />
+            <SubStat label="含子智能体总计" value={compactTok(totalTok + subTok)} sub={`主 ${compactTok(totalTok)} + 子 ${compactTok(subTok)}`} />
+            <SubStat label="请求 / 工具调用" value={`${fmtInt(subTurns)} / ${fmtInt(subTools)}`} />
+            <SubStat label="缓存命中" value={cacheSub !== null ? pct(cacheSub, 1) : '—'} />
+            <SubStat label="子智能体费用" value={money(subCost, pricing)} />
+          </div>
+        )}
       </div>
     </div>
   );

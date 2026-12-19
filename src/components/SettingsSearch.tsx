@@ -288,7 +288,7 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
               <span className="row gap-5">
                 <select
                   className="select select--sm"
-                  style={{ height: 30, fontSize: '0.8rem', width: 148 }}
+                  style={{ height: 30, fontSize: '0.8rem', width: 130 }}
                   value={planPreset}
                   onChange={(e) => {
                     const v = e.target.value;
@@ -302,7 +302,7 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
                   <option value="60000">高级 60,000 点</option>
                   <option value="custom">自定义</option>
                 </select>
-                <NumInput value={s.plan_quota_points} onCommit={(v) => update({ plan_quota_points: v })} min={0} step={100} width={74} suffix="点/月" />
+                <NumInput value={s.plan_quota_points} onCommit={(v) => update({ plan_quota_points: v })} min={0} step={100} width={64} suffix="点/月" />
               </span>
             ),
           },

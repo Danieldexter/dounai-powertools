@@ -37,8 +37,8 @@ export function ContextBreakdownCard({ snapshot }: { snapshot: SnapshotPayload }
     .sort((a, b) => (b.context_tokens ?? 0) - (a.context_tokens ?? 0));
 
   return (
-    <div className="glass-card" style={{ padding: '10px 12px 11px', position: 'relative' }}>
-      <div className="row-between" style={{ marginBottom: 8, gap: 8 }}>
+    <div className="glass-card ctx-card" style={{ padding: '10px 12px 11px', position: 'relative' }}>
+      <div className="row-between" style={{ marginBottom: 8, gap: 8, flexWrap: 'wrap', rowGap: 4 }}>
         <div className="row gap-6" style={{ minWidth: 0 }}>
           <span style={{ fontWeight: 700, fontSize: '1.06rem', whiteSpace: 'nowrap' }}>上下文窗口</span>
           <span className={`chip ${sourceCls}`} style={{ height: 19, fontSize: '0.7rem', whiteSpace: 'nowrap' }} title={cv.source === 'cached_official' ? '官方数值来自 2 小时内的缓存快照' : cv.source === 'estimate' ? '尚未捕获到官方上下文窗口数值，按本地估算' : '来自豆包工作 IndexedDB 的官方上下文窗口拆解'}>
@@ -64,7 +64,7 @@ export function ContextBreakdownCard({ snapshot }: { snapshot: SnapshotPayload }
         </div>
       </div>
 
-      <div className="row-between gap-8" style={{ marginBottom: 6 }}>
+      <div className="row-between gap-8" style={{ marginBottom: 6, flexWrap: 'wrap', rowGap: 2 }}>
         <span className="tiny t-muted">
           已使用 <b className="mono" style={{ color: 'rgb(var(--ink-rgb))' }}>{compactTok(cv.used)}</b> / {compactTok(cv.total)}
         </span>
@@ -75,7 +75,7 @@ export function ContextBreakdownCard({ snapshot }: { snapshot: SnapshotPayload }
 
       <PrismBar segments={cv.segments} total={cv.total} height={10} />
 
-      <div style={{ display: 'grid', gridTemplateColumns: cv.segments.length >= 4 ? 'repeat(4, minmax(0, 1fr))' : `repeat(${cv.segments.length}, minmax(0, 1fr))`, gap: 8, marginTop: 10 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(78px, 1fr))', gap: 8, marginTop: 10 }}>
         {cv.segments.map((seg) => (
           <div key={seg.key} style={{ minWidth: 0 }} title={`${seg.name}：${fmtInt(seg.tokens)} tok · 占窗口 ${((seg.tokens / total) * 100).toFixed(1)}%`}>
             <div className="row gap-5">
@@ -92,9 +92,11 @@ export function ContextBreakdownCard({ snapshot }: { snapshot: SnapshotPayload }
         ))}
       </div>
 
+      {/* 下半区贴底排布：卡片被同行拉高时，多余高度落在分段与「最近一轮输入构成」之间，底边与左卡对齐 */}
+      <div className="ctx-card__foot">
       {/* 最近一轮输入构成 */}
       {lastTurn && turnIn > 0 && (
-        <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px dashed rgb(var(--ink-rgb) / 0.1)' }}>
+        <div style={{ paddingTop: 8, borderTop: '1px dashed rgb(var(--ink-rgb) / 0.1)' }}>
           <div className="row-between" style={{ marginBottom: 5 }}>
             <span className="tiny t-muted" style={{ fontWeight: 600 }}>最近一轮输入构成</span>
             <span className="chip" style={{ height: 18, fontSize: '0.68rem' }}>{lastTurn.estimated_cache ? '估算' : '客户端缓存数据'}</span>
@@ -126,7 +128,7 @@ export function ContextBreakdownCard({ snapshot }: { snapshot: SnapshotPayload }
 
       {/* 子智能体上下文 */}
       {subs.length > 0 && (
-        <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px dashed rgb(var(--ink-rgb) / 0.1)' }}>
+        <div style={{ paddingTop: 8, borderTop: '1px dashed rgb(var(--ink-rgb) / 0.1)' }}>
           <div className="row-between" style={{ marginBottom: 6 }}>
             <span className="tiny t-muted" style={{ fontWeight: 600 }}>子智能体上下文</span>
             <span className="chip" style={{ height: 18, fontSize: '0.68rem' }}>{subs.length} 个</span>
@@ -156,6 +158,7 @@ export function ContextBreakdownCard({ snapshot }: { snapshot: SnapshotPayload }
           </div>
         </div>
       )}
+      </div>
 
       {auditOpen && audit && (
         <div className="pop fade-up" style={{ left: 10, right: 10, top: 42, padding: 11 }}>
