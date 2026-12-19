@@ -100,9 +100,9 @@ pub struct StageEvent {
 
 #[cfg(target_os = "windows")]
 mod win {
-    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
-    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::Win32::UI::WindowsAndMessaging::{LWA_ALPHA, *};
 
     pub const EX_LAYERED: u32 = 0x0008_0000;
     pub const EX_TRANSPARENT: u32 = 0x0000_0020;
@@ -165,6 +165,16 @@ mod win {
         set_ex_style(hwnd, ex);
     }
 
+    /// 修复 WS_EX_LAYERED 窗口的命中测试：从未调用过 SetLayeredWindowAttributes / UpdateLayeredWindow 的
+    /// 分层窗口，系统会把分层表面当全透明（alpha=0）处理——即便清掉了 WS_EX_TRANSPARENT，鼠标点击也
+    /// 会整窗穿透到下层窗口（页面收不到任何 pointerdown/move，表现就是“桌宠不能点击、不能拖动”）。
+    /// 显式设置 LWA_ALPHA=255 后命中测试按窗口矩形生效；视觉透明仍由 WebView2 透明背景 + DWM 提供。
+    pub fn enable_hit_test(hwnd: HWND) {
+        unsafe {
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+        }
+    }
+
     pub fn topmost(hwnd: HWND, on: bool) {
         unsafe {
             if on {
@@ -191,29 +201,35 @@ mod win {
         }
     }
 
-    pub fn raise_without_activate(hwnd: HWND, wa: RECT, pos: bool) {
+    /// 一步到位：设置位置/尺寸铺满工作区并显示（SWP_SHOWWINDOW），全程不激活、不抢焦点。
+    /// `topmost` 尊重设置：关闭「始终置顶」时不再强行写入 EX_TOPMOST / HWND_TOPMOST。
+    pub fn place_and_show(hwnd: HWND, wa: RECT, topmost: bool) {
         unsafe {
-            if pos {
-                let _ = SetWindowPos(
-                    hwnd,
-                    HWND_TOPMOST,
-                    wa.left,
-                    wa.top,
-                    wa.right - wa.left,
-                    wa.bottom - wa.top,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-            } else {
-                let _ = SetWindowPos(
-                    hwnd,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
-                );
-            }
+            let after = if topmost { HWND_TOPMOST } else { HWND_TOP };
+            let _ = SetWindowPos(
+                hwnd,
+                after,
+                wa.left,
+                wa.top,
+                wa.right - wa.left,
+                wa.bottom - wa.top,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    }
+
+    /// 仅同步位置/尺寸（保持现有 Z 序与激活状态）：用于工作区变化（任务栏自动隐藏 / 分辨率切换）。
+    pub fn resize_to_work_area(hwnd: HWND, wa: RECT) {
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND::default(),
+                wa.left,
+                wa.top,
+                wa.right - wa.left,
+                wa.bottom - wa.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
         }
     }
 
@@ -348,13 +364,22 @@ mod win {
 }
 
 /// 初始化舞台窗口扩展样式（隐藏状态下调用，确保首次 show 也不抢焦点、不进入任务栏、纯透明）。
+/// 是否置顶尊重 `settings.always_on_top`（默认开启）。
 pub fn init_window(app: &AppHandle) {
     #[cfg(target_os = "windows")]
     if let Some(w) = app.get_webview_window("pet_stage") {
         if let Ok(h) = w.hwnd() {
             let hwnd = windows::Win32::Foundation::HWND(h.0);
-            let base = win::ex_style(hwnd) | win::EX_LAYERED | win::EX_TRANSPARENT | win::EX_NOACTIVATE | win::EX_TOOLWINDOW | win::EX_TOPMOST;
+            let topmost = app
+                .try_state::<crate::AppState>()
+                .and_then(|s| s.engine.lock().ok().map(|e| e.settings.always_on_top))
+                .unwrap_or(true);
+            let mut base = (win::ex_style(hwnd) | win::EX_LAYERED | win::EX_TRANSPARENT | win::EX_NOACTIVATE | win::EX_TOOLWINDOW) & !win::EX_TOPMOST;
+            if topmost {
+                base |= win::EX_TOPMOST;
+            }
             win::style_window(hwnd, base);
+            win::enable_hit_test(hwnd);
         }
     }
     #[cfg(not(target_os = "windows"))]
@@ -380,13 +405,17 @@ pub fn present(app: &AppHandle) -> Result<(), String> {
             *g = st;
         }
         let wa_r = windows::Win32::Foundation::RECT { left: wa.left, top: wa.top, right: wa.right, bottom: wa.bottom };
-        // 先写入无焦点/穿透/置顶样式，再展示并铺满工作区；全程不激活窗口
-        win::style_window(
-            hwnd,
-            win::ex_style(hwnd) | win::EX_LAYERED | win::EX_TRANSPARENT | win::EX_NOACTIVATE | win::EX_TOOLWINDOW | win::EX_TOPMOST,
-        );
-        let _ = w.show();
-        win::raise_without_activate(hwnd, wa_r, true);
+        // 读取「始终置顶」设置：关闭时不再强行写回 EX_TOPMOST / HWND_TOPMOST
+        let topmost = app
+            .try_state::<crate::AppState>()
+            .and_then(|s| s.engine.lock().ok().map(|e| e.settings.always_on_top))
+            .unwrap_or(true);
+        // 先写入无焦点/穿透扩展样式，再用 SWP_SHOWWINDOW 一步铺满工作区并显示，避免 tauri.conf 的 800×600 闪一帧
+        let mut ex = win::ex_style(hwnd) | win::EX_LAYERED | win::EX_TRANSPARENT | win::EX_NOACTIVATE | win::EX_TOOLWINDOW;
+        ex = if topmost { ex | win::EX_TOPMOST } else { ex & !win::EX_TOPMOST };
+        win::style_window(hwnd, ex);
+        win::enable_hit_test(hwnd);
+        win::place_and_show(hwnd, wa_r, topmost);
         Ok(())
     }
     #[cfg(not(target_os = "windows"))]
@@ -397,8 +426,20 @@ pub fn present(app: &AppHandle) -> Result<(), String> {
 }
 
 /// 隐藏舞台（切到其它形态或 close_float_widget）。
+/// 注意：present() 用原始 SetWindowPos(SWP_SHOWWINDOW) 显示（为了不激活/不抢焦点），tao 内部的
+/// VISIBLE 标志仍是 false，`w.hide()` 会因“标志没变化”被 tao 直接跳过（无操作），导致全屏置顶的
+/// 舞台在被切走/右击回面板后永远残留可见。所以这里额外直接 ShowWindow(SW_HIDE)。
 pub fn hide(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("pet_stage") {
+        #[cfg(target_os = "windows")]
+        if let Ok(h) = w.hwnd() {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    windows::Win32::Foundation::HWND(h.0),
+                    windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                );
+            }
+        }
         let _ = w.hide();
     }
     if let Ok(mut s) = hit().lock() {
@@ -417,9 +458,17 @@ pub fn spawn_monitor(app: AppHandle) {
     std::thread::spawn(move || {
         use windows::Win32::Foundation::{HWND, RECT};
         let mut yielded_prev = false;
+        let mut granted_prev = false;
+        let mut manual_prev = false;
         let mut last_cursor = (i32::MIN, i32::MIN);
-        let mut last_emit = Instant::now();
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
         let mut last_wa: RECT = RECT::default();
+        // 豆包窗口矩形独立节流缓存：纯鼠标移动不再触发 60Hz 全量 EnumWindows
+        let mut last_doubao: Option<[i32; 4]> = None;
+        let mut last_doubao_at: Option<Instant> = None;
+        // 「始终置顶」设置缓存（每秒刷新一次，避免 60Hz 主循环频繁加锁）
+        let mut topmost_cfg = true;
+        let mut topmost_at = Instant::now() - Duration::from_secs(5);
         loop {
             // 60Hz 检查光标，缩短从“移出桌宠”到恢复穿透的延迟，避免吞掉下一个点击
             std::thread::sleep(Duration::from_millis(16));
@@ -429,11 +478,20 @@ pub fn spawn_monitor(app: AppHandle) {
             let visible = unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool() };
             if !visible {
                 yielded_prev = false;
+                granted_prev = false;
+                manual_prev = false;
                 continue;
             }
             let wa = win::work_area();
             let cur = win::cursor();
             let now = Instant::now();
+            if now.saturating_duration_since(topmost_at) >= Duration::from_secs(1) {
+                topmost_at = now;
+                topmost_cfg = app
+                    .try_state::<crate::AppState>()
+                    .and_then(|s| s.engine.lock().ok().map(|e| e.settings.always_on_top))
+                    .unwrap_or(topmost_cfg);
+            }
             let st = hit().lock().map(|g| *g).unwrap_or_default();
             let yielded = win::foreground_yields(hwnd);
             let manual = st.manual_through;
@@ -445,17 +503,17 @@ pub fn spawn_monitor(app: AppHandle) {
             let dragging = lease_active(&st, now, win::primary_button_down());
             let want = !manual && !yielded && (inside || dragging);
             let ex = win::ex_style(hwnd);
-            let top_bit = ex & win::EX_TOPMOST;
+            let top_bit = if topmost_cfg { ex & win::EX_TOPMOST } else { 0 };
             let base = (ex | win::EX_LAYERED | win::EX_NOACTIVATE | win::EX_TOOLWINDOW) & !win::EX_TOPMOST;
             let want_ex = if want { base & !win::EX_TRANSPARENT } else { base | win::EX_TRANSPARENT };
+            let wa_changed = last_wa != wa;
             if want_ex != (ex & !win::EX_TOPMOST) {
-                // 保留置顶位，只切穿透
+                // 保留置顶位（仅在设置开启时），只切穿透
                 win::set_ex_style(hwnd, top_bit | want_ex);
-                // SWP_NOZORDER | SWP_NOACTIVATE：保层级不抢焦点
                 unsafe {
                     let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
                         hwnd,
-                        windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST,
+                        HWND::default(),
                         wa.left,
                         wa.top,
                         wa.right - wa.left,
@@ -465,25 +523,45 @@ pub fn spawn_monitor(app: AppHandle) {
                     );
                 }
             }
+            // 工作区变化（任务栏自动隐藏 / 切换分辨率）：即使 want_ex 未变也要重新铺满舞台
+            if wa_changed {
+                win::resize_to_work_area(hwnd, wa);
+            }
+            let mut yield_flipped = false;
             if yielded != yielded_prev {
                 yielded_prev = yielded;
+                yield_flipped = true;
                 if yielded {
                     win::topmost(hwnd, false);
                     win::set_ex_style(hwnd, (win::ex_style(hwnd) | win::EX_TRANSPARENT) & !win::EX_TOPMOST);
-                } else {
+                } else if topmost_cfg {
+                    // 恢复时尊重 settings.always_on_top：关闭置顶时不强行写回 EX_TOPMOST
                     win::topmost(hwnd, true);
                     win::set_ex_style(hwnd, win::ex_style(hwnd) | win::EX_TOPMOST);
                 }
             }
             let moved = last_cursor != (cur.x, cur.y);
-            let wa_changed = last_wa != wa;
-            let due = moved || wa_changed || now.saturating_duration_since(last_emit) > Duration::from_millis(200);
-            if due {
-                // 只有真要发事件时才枚举窗口找豆包矩形，避免 60Hz 全量 EnumWindows 空转
-                let doubao = win::doubao_rect();
+            let state_changed = want != granted_prev || manual != manual_prev;
+            let periodic = now.saturating_duration_since(last_emit) > Duration::from_millis(200);
+            // 纯光标移动限 30Hz；状态切换（granted / yielded / manual / 工作区变化）即时投递
+            let cursor_due = moved && now.saturating_duration_since(last_emit) >= Duration::from_millis(33);
+            if state_changed || yield_flipped || wa_changed || periodic || cursor_due {
+                // 豆包窗口矩形 400ms 独立节流：远离豆包窗口时不空转 EnumWindows
+                let doubao = if last_doubao_at
+                    .map(|t| now.saturating_duration_since(t) >= Duration::from_millis(400))
+                    .unwrap_or(true)
+                {
+                    last_doubao = win::doubao_rect();
+                    last_doubao_at = Some(now);
+                    last_doubao
+                } else {
+                    last_doubao
+                };
                 last_cursor = (cur.x, cur.y);
                 last_wa = wa;
                 last_emit = now;
+                granted_prev = want;
+                manual_prev = manual;
                 let ev = StageEvent {
                     cursor_x: cur.x,
                     cursor_y: cur.y,
@@ -496,7 +574,8 @@ pub fn spawn_monitor(app: AppHandle) {
                     manual_through: manual,
                     granted: want,
                 };
-                let _ = app.emit("dounai://pet-stage", ev);
+                // 定向投递给 pet_stage，不再广播给全部 WebView（含隐藏窗口）
+                let _ = app.emit_to("pet_stage", "dounai://pet-stage", ev);
             }
         }
     });

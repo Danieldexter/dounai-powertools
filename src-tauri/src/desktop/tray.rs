@@ -15,12 +15,22 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let pet_through = MenuItem::with_id(app, "toggle_pet_through", "切换桌宠穿透（Alt+Shift+W）", true, None::<&str>)?;
     let pet_roam = MenuItem::with_id(app, "toggle_pet_roam", "切换桌宠自动漫步", true, None::<&str>)?;
     let pet_mute = MenuItem::with_id(app, "toggle_pet_mute", "切换桌宠静音", true, None::<&str>)?;
+    // 桌宠舞台模式三选一（写入 settings.pet_stage_mode，与设置页「桌宠模式」同步）
+    let pet_mode_free = MenuItem::with_id(app, "pet_stage_free", "桌宠模式：自由漫步", true, None::<&str>)?;
+    let pet_mode_perch = MenuItem::with_id(app, "pet_stage_perch", "桌宠模式：停靠豆包顶栏", true, None::<&str>)?;
+    let pet_mode_quiet = MenuItem::with_id(app, "pet_stage_quiet", "桌宠模式：安静陪伴", true, None::<&str>)?;
     let theme = MenuItem::with_id(app, "cycle_theme", "切换主题（暖瓷 / 冰瓷 / 暗曜）", true, None::<&str>)?;
     let pill = MenuItem::with_id(app, "mode_pill", "胶囊形态", true, None::<&str>)?;
     let dock = MenuItem::with_id(app, "mode_dock", "边缘光刃", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "退出 dounai Powertools", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open_panel, &open_dash, &pet, &pet_corner, &pet_through, &pet_roam, &pet_mute, &theme, &pill, &dock, &sep, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open_panel, &open_dash, &pet, &pet_corner, &pet_through, &pet_roam, &pet_mute, &pet_mode_free, &pet_mode_perch, &pet_mode_quiet, &theme, &pill, &dock,
+            &sep, &quit,
+        ],
+    )?;
 
     let mut builder = TrayIconBuilder::with_id("main")
         .menu(&menu)
@@ -47,6 +57,15 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             }
             "toggle_pet_mute" => {
                 let _ = crate::desktop::toggle_pet_mute(app);
+            }
+            "pet_stage_free" => {
+                let _ = crate::desktop::set_pet_stage_mode(app, "free");
+            }
+            "pet_stage_perch" => {
+                let _ = crate::desktop::set_pet_stage_mode(app, "perch");
+            }
+            "pet_stage_quiet" => {
+                let _ = crate::desktop::set_pet_stage_mode(app, "quiet");
             }
             "cycle_theme" => {
                 let _ = crate::desktop::cycle_theme(app);

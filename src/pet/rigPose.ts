@@ -57,7 +57,10 @@ export function moodForAction(action: PetAction, base: PetMood): PetMood {
     case 'jump':
     case 'thumb':
     case 'blush':
-      // 跑跳/被摸头/欢呼时都带笑；只有告警态保留严肃表情
+    case 'laugh':
+    case 'clone':
+    case 'basketball':
+      // 跑跳/被摸头/欢呼/捧腹大笑/分身术/唱跳篮球都带笑；只有告警态保留严肃表情
       return base === 'alert' ? 'alert' : 'happy';
     default:
       return base === 'sleep' ? 'neutral' : base;
@@ -282,6 +285,246 @@ export function computeRigPose(frame: PetFrame, baseMood: PetMood, eyes: PetEyes
       legR = -22;
       break;
     }
+    case 'laugh': {
+      // 捧腹大笑：双手捂在肚皮上、脑袋后仰前合地抖，闭眼弯弧笑眼由 blinkEyes('laugh') + happy 提供
+      const at = frame.actT;
+      const env = Math.min(1, at * 5) * Math.min(1, Math.max(0, 3.0 - at) * 2.2);
+      const beat = sn(t * 13.2);
+      armL = -34 + beat * 5 * env;
+      armR = 34 + beat * 5 * env;
+      legL = 5;
+      legR = -5;
+      headRot = -5 * env + sn(t * 6.6) * 4.2 * env;
+      headY = -1.8 * env + beat * 0.9 * env;
+      rootRot = sn(t * 6.6) * 2.4 * env;
+      rootSY = 1 + beat * 0.028 * env;
+      rootSX = 1 - beat * 0.014 * env;
+      gazeX = 0;
+      gazeY = 0;
+      break;
+    }
+    case 'clone': {
+      const at = frame.actT;
+      if (at < 0.55) {
+        // 结印蓄力：双手收至胸前交叠、微蹲憋气（高频轻颤由引擎 tilt/bob 负责）
+        const k = Math.min(1, at / 0.2);
+        armL = -31 * k;
+        armR = 31 * k;
+        rootSY = 1 - 0.06 * k;
+        rootSX = 1 + 0.035 * k;
+        headY = 1.6 * k;
+        headRot = -1.5 * k;
+        gazeX = 0;
+        gazeY = 1.4;
+      } else if (at < 1.0) {
+        // 分裂：双臂向两侧张开、身体舒展弹起
+        const p = Math.min(1, Math.max(0, (at - 0.55) / 0.45));
+        const burst = sn(p * Math.PI);
+        armL = 78 * burst;
+        armR = -78 * burst;
+        rootSY = 1 + 0.04 * burst;
+        rootSX = 1 - 0.02 * burst;
+        headRot = 2.5 * burst;
+        gazeX = frame.facing * 1.4;
+        gazeY = 0;
+      } else if (at < 2.8) {
+        // 双人镜像同步摇摆：一手叉腰、一手随着节拍轮流举高，搭档镜像对称挥手
+        const p = at - 1.0;
+        const sw = sn(p * 6.2);
+        const up = Math.max(0, sn(p * 6.2 - 1.2));
+        armL = 20 + up * 78;
+        armR = -20 + sw * 5;
+        rootRot = sw * 5.2;
+        rootX = sw * 2.2;
+        rootSY = 1 + Math.abs(sw) * 0.012;
+        headRot = -sw * 5.5;
+        legL = 8 + Math.max(0, sw) * 7;
+        legR = -8 - Math.max(0, -sw) * 7;
+        gazeX = frame.look * 1.2;
+        gazeY = 0;
+      } else {
+        // 收势：分身滑回，本体双手合拢再放下
+        const p = Math.min(1, Math.max(0, (at - 2.8) / 0.6));
+        const e = 1 - p;
+        armL = -26 * e;
+        armR = 26 * e;
+        rootSY = 0.965 + 0.035 * p;
+        headY = 1.2 * e;
+        gazeX = 0;
+        gazeY = 0.8 * e;
+      }
+      break;
+    }
+    case 'basketball': {
+      // 唱跳篮球（ikun 名场面致敬）：接球 → 右手运球×2 → 胯下变向 → 左手运球 → 指尖转球 → 抛接 → 铁山靠/抖肩 → 举球定格
+      const at = frame.actT;
+      if (at < 0.62) {
+        // 仰望飞来的篮球，右手高举接球
+        const p = Math.min(1, at / 0.62);
+        armR = -104 + 34 * p;
+        armL = 16;
+        headRot = 5 * p;
+        gazeX = 1.2;
+        gazeY = -2.2 + 1.2 * p;
+        rootSY = 1 + 0.012 * p;
+        legL = 4;
+        legR = -4;
+      } else if (at < 1.74) {
+        // 右手运球两下：手臂随球起落按压，身体跟着节拍下沉
+        const f = (((at - 0.62) / 0.56) % 1 + 1) % 1;
+        const down = f < 0.42;
+        const press = down ? f / 0.42 : 1 - (f - 0.42) / 0.58;
+        armR = -66 + 26 * press;
+        armL = 26 + 4 * sn(t * 5.6);
+        rootRot = 2.4;
+        rootX = 2.2;
+        rootSY = 1 - 0.014 * press;
+        headRot = 4 + 1.6 * press;
+        headY = 0.6 * press;
+        gazeX = 1.9;
+        gazeY = 1.3;
+        legL = 7;
+        legR = -7;
+      } else if (at < 2.36) {
+        // 胯下变向：球从右手拍低、穿过身下弹向左手，身体随球左右倾斜
+        const p = Math.min(1, Math.max(0, (at - 1.74) / 0.62));
+        const c = Math.cos(Math.PI * p);
+        armR = -58 - 14 * Math.sin(Math.PI * p);
+        armL = 46 + 16 * p;
+        rootRot = 2.6 * c;
+        rootX = 2.4 * c;
+        headRot = 3.6 * c;
+        gazeX = 1.9 * c;
+        gazeY = 1.4;
+        rootSY = 1 - 0.03 * Math.sin(Math.PI * p);
+        legL = 8;
+        legR = -8;
+      } else if (at < 2.92) {
+        // 左手运球一下（镜像）
+        const p = Math.min(1, Math.max(0, (at - 2.36) / 0.56));
+        const down = p < 0.42;
+        const press = down ? p / 0.42 : 1 - (p - 0.42) / 0.58;
+        armL = 66 - 26 * press;
+        armR = -26 - 4 * sn(t * 5.6);
+        rootRot = -2.4;
+        rootX = -2.2;
+        rootSY = 1 - 0.014 * press;
+        headRot = -4 - 1.6 * press;
+        headY = 0.6 * press;
+        gazeX = -1.9;
+        gazeY = 1.3;
+        legL = 7;
+        legR = -7;
+      } else if (at < 3.34) {
+        // 左手把球托起
+        const p = Math.min(1, Math.max(0, (at - 2.92) / 0.42));
+        const e = 1 - (1 - p) * (1 - p);
+        armL = 66 + 52 * e;
+        armR = -26 + 2 * e;
+        rootRot = -2.2 * (1 - e);
+        rootX = -2.2 * (1 - e);
+        rootSY = 0.99 + 0.02 * e;
+        headRot = -4 - 2 * e;
+        gazeX = -1.6;
+        gazeY = 1.3 - 2.7 * e;
+        legL = 7 - 3 * e;
+        legR = -7 - 3 * e;
+      } else if (at < 4.12) {
+        // 指尖转球：左手高举托球，右手叉腰，歪头看球
+        const k2 = sn((at - 3.34) * 4.2);
+        armL = 118 + k2 * 3;
+        armR = 26;
+        rootRot = -1.6;
+        rootSY = 1.008;
+        headRot = -6 + k2 * 1.2;
+        gazeX = -1.8;
+        gazeY = -1.7;
+        legL = 4;
+        legR = -11;
+      } else if (at < 4.92) {
+        // 抛球 → 仰头看球划弧 → 右手高举接球
+        const p = Math.min(1, Math.max(0, (at - 4.12) / 0.8));
+        const arc = sn(Math.min(1, p * 1.15) * Math.PI);
+        gazeX = -1.4 + 3.2 * p;
+        gazeY = 0.9 - 3.0 * arc;
+        headRot = -4 + 8 * p;
+        armL = 14;
+        armR = -26 - 70 * Math.min(1, Math.max(0, (p - 0.45) / 0.5));
+        rootRot = -1.4 + 3.2 * p;
+        rootSY = 1 + 0.02 * sn(p * Math.PI);
+        legL = 6;
+        legR = -6;
+      } else if (at < 6.05) {
+        if (at < 5.3) {
+          // 双手抱球在胸前、微挺胸亮相
+          const p = Math.min(1, Math.max(0, (at - 4.92) / 0.38));
+          armL = -28 * p;
+          armR = 28 * p;
+          rootSX = 1 + 0.018 * p;
+          headRot = 3 * p;
+          gazeX = 0.4;
+          gazeY = 0.7;
+          legL = 8;
+          legR = -8;
+        } else if (at < 5.68) {
+          // 铁山靠：左右顶肩两组（身体和肩膀快速对抗式摇摆）
+          const p = (at - 5.3) / 0.38;
+          const shove = sn(p * Math.PI * 2);
+          armL = -28 + shove * 16;
+          armR = 28 + shove * 10;
+          rootRot = shove * 7;
+          rootX = shove * 4.5;
+          rootSX = 1 + 0.022 * shove;
+          headRot = -shove * 5.5;
+          gazeX = 1.4;
+          gazeY = 1.4;
+          legL = 6 + Math.max(0, shove) * 7;
+          legR = -6 - Math.max(0, -shove) * 7;
+        } else {
+          // 抖肩舞：双肩高频耸动 + 小幅左右扭
+          const p = at - 5.68;
+          const sh = sn(p * 34);
+          armL = -20 + sh * 13;
+          armR = 20 + sh * 13;
+          rootRot = sn(at * 17) * 3.4;
+          rootX = sn(at * 17) * 1.8;
+          rootSY = 1 + Math.abs(sh) * 0.02;
+          rootSX = 1 - Math.abs(sh) * 0.012;
+          headRot = sn(at * 11) * 4;
+          gazeX = 0;
+          gazeY = 0.4;
+          legL = 8;
+          legR = -8;
+        }
+      } else if (at < 6.62) {
+        // 右手把球高举到耳侧、左手也扬起来欢呼 + 小跳
+        armR = -122 - sn(t * 8) * 3;
+        armL = 118 + sn(t * 8) * 4;
+        rootRot = -2;
+        rootX = -1.6;
+        rootSY = 1.03;
+        headRot = 6 + sn(t * 8) * 1.5;
+        gazeX = 1.4;
+        gazeY = -1.2;
+        legL = 6;
+        legR = -6;
+      } else {
+        // 收势：把球收回身侧，歪头微笑定格 → 回待机
+        const p = Math.min(1, Math.max(0, (at - 6.62) / 0.38));
+        const e = 1 - p;
+        armL = 118 * e + 22 * (1 - e);
+        armR = -122 * e - 30 * (1 - e);
+        rootRot = -2 * e - 2.6 * sn(p * Math.PI);
+        rootX = -1.6 * e;
+        rootSY = 1 - 0.02 * sn(p * Math.PI);
+        headRot = (6 + 2 * sn(p * Math.PI)) * e;
+        gazeX = 0.8 * e;
+        gazeY = 0;
+        legL = 4 * e;
+        legR = -4 * e;
+      }
+      break;
+    }
     default:
       break;
   }
@@ -328,7 +571,12 @@ export class PetRigDriver {
       this.blinkAt = -1;
       return 'closed';
     }
-    if (action === 'blush' || action === 'shy') {
+    if (action === 'blush' || action === 'laugh') {
+      // 被摸头害羞 / 捧腹大笑：闭眼弯弧笑眼（配合 happy 嘴型），不再是 half 半睁的「得意坏笑」
+      this.blinkAt = -1;
+      return 'closed';
+    }
+    if (action === 'shy') {
       this.blinkAt = -1;
       return 'half';
     }

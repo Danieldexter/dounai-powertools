@@ -263,7 +263,7 @@ export function CommandPalette({
       });
     }
     return out;
-  }, [q, hits, searching, snapshot.sessions, onClose, onOpenBattle, onOpenCompare, store]);
+  }, [q, hits, searching, snapshot.sessions, snapshot.settings, onClose, onOpenBattle, onOpenCompare, store]);
 
   const firstIndexOf = (group: string) => items.findIndex((it) => it.group === group);
 

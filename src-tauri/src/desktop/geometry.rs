@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Position, Size, WebviewWindow};
@@ -54,7 +54,13 @@ fn write_now(runtime_dir: &Path, g: &Geom) {
 }
 
 static LAST_WRITE_MS: AtomicU64 = AtomicU64::new(0);
-static PENDING: Mutex<Option<(PathBuf, Geom)>> = Mutex::new(None);
+/// 进程内几何缓存：所有 on_resized / on_moved 都在内存里读改写同一份状态，磁盘异步落盘，
+/// 避免高频拖动时同步读盘读到旧文件、把另一窗口刚写入内存的尺寸覆盖掉。
+static CACHE: Mutex<Option<Geom>> = Mutex::new(None);
+/// 串行化磁盘写入，保证最后落盘的是最新缓存
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
+/// 是否已有延迟尾写线程在排队
+static FLUSHING: AtomicBool = AtomicBool::new(false);
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -63,32 +69,57 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// 150ms 节流写入；节流窗口内的最后一次几何变化由延迟尾写补上，不会丢最终尺寸/位置。
+/// 读几何：优先进程内缓存，仅首次（或缓存尚未初始化）才从磁盘读一次
+fn cached(runtime_dir: &Path) -> Geom {
+    if let Ok(c) = CACHE.lock() {
+        if let Some(g) = c.as_ref() {
+            return g.clone();
+        }
+    }
+    let g = load(runtime_dir);
+    if let Ok(mut c) = CACHE.lock() {
+        if c.is_none() {
+            *c = Some(g.clone());
+            return g;
+        }
+        return c.as_ref().cloned().unwrap_or(g);
+    }
+    g
+}
+
+/// 在后台线程把最新缓存写盘（写入串行化，失败静默）
+fn write_cached(runtime_dir: &Path) {
+    let g = match CACHE.lock().ok().and_then(|c| c.clone()) {
+        Some(g) => g,
+        None => return,
+    };
+    if let Ok(_guard) = WRITE_LOCK.lock() {
+        write_now(runtime_dir, &g);
+        LAST_WRITE_MS.store(now_ms(), Ordering::Relaxed);
+    }
+}
+
+/// 150ms 节流 + 异步落盘：内存缓存立即更新；节流窗口内的最后一次几何变化由延迟尾写补上，不会丢最终尺寸/位置。
 fn save_throttled(runtime_dir: &Path, g: &Geom) {
+    if let Ok(mut c) = CACHE.lock() {
+        *c = Some(g.clone());
+    }
     let now = now_ms();
     let last = LAST_WRITE_MS.load(Ordering::Relaxed);
+    let dir = runtime_dir.to_path_buf();
     if now.saturating_sub(last) >= SAVE_INTERVAL_MS {
         LAST_WRITE_MS.store(now, Ordering::Relaxed);
-        write_now(runtime_dir, g);
+        std::thread::spawn(move || write_cached(&dir));
         return;
     }
-    let mut spawn_flush = false;
-    if let Ok(mut slot) = PENDING.lock() {
-        if slot.is_none() {
-            spawn_flush = true;
-        }
-        *slot = Some((runtime_dir.to_path_buf(), g.clone()));
+    if FLUSHING.swap(true, Ordering::SeqCst) {
+        return;
     }
-    if spawn_flush {
-        std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(SAVE_INTERVAL_MS + 30));
-            let pending = PENDING.lock().ok().and_then(|mut s| s.take());
-            if let Some((dir, gg)) = pending {
-                LAST_WRITE_MS.store(now_ms(), Ordering::Relaxed);
-                write_now(&dir, &gg);
-            }
-        });
-    }
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(SAVE_INTERVAL_MS + 30));
+        FLUSHING.store(false, Ordering::SeqCst);
+        write_cached(&dir);
+    });
 }
 
 fn work_area_logical(w: &WebviewWindow) -> (f64, f64, f64, f64) {
@@ -154,7 +185,7 @@ fn pos_on_some_work_area(app: &AppHandle, x: f64, y: f64, w: f64, h: f64, sf: f6
 pub fn restore(app: &AppHandle) {
     let Some(state) = app.try_state::<crate::AppState>() else { return };
     let dir = state.runtime_dir.clone();
-    let g = load(&dir);
+    let g = cached(&dir);
 
     if let Some(w) = app.get_webview_window("panel") {
         let (dw, dh) = g
@@ -210,7 +241,7 @@ pub fn on_resized(window: &WebviewWindow) {
         return;
     }
     let maximized = window.is_maximized().unwrap_or(false);
-    let mut g = load(&dir);
+    let mut g = cached(&dir);
 
     if label == "panel" {
         if let Ok(sz) = window.outer_size() {
@@ -266,7 +297,7 @@ pub fn on_moved(window: &WebviewWindow) {
         return;
     }
     let maximized = window.is_maximized().unwrap_or(false);
-    let mut g = load(&dir);
+    let mut g = cached(&dir);
     if maximized {
         if !g.dashboard_maximized {
             g.dashboard_maximized = true;

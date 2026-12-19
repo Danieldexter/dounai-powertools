@@ -19,6 +19,13 @@
     0 2px 10px -4px rgb(var(--shadow-rgb) / 0.18);
 }
 
+/* 分析台最大化 / 全屏时清除圆角（Rust 侧同时 SetWindowRgn(NULL) 清掉窗口区域裁剪），四角不再透出桌面 */
+html.win-maximized .glass-shell,
+html.win-maximized .glass-shell::before,
+html.win-maximized .glass-shell::after {
+  border-radius: 0 !important;
+}
+
 /* 背景折射面纱（z=0） */
 .glass-shell::before {
   content: "";

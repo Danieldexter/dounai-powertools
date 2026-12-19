@@ -15,14 +15,45 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
+/// 仅在设置开启「跟随豆包工作窗口」时读取前景窗口标题；关闭时返回 None（回退最近活跃会话）。
+pub fn follow_title(follow_doubao: bool) -> Option<String> {
+    if follow_doubao {
+        windows::foreground_chat_title()
+    } else {
+        None
+    }
+}
+
+/// 托盘菜单：切换桌宠舞台模式（free 自由漫步 / perch 停靠豆包顶栏 / quiet 安静陪伴）。
+/// 写入 settings.pet_stage_mode 并广播快照，舞台窗口随快照即时生效（不再依赖孤立的 localStorage）。
+pub fn set_pet_stage_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
+    if !matches!(mode, "free" | "perch" | "quiet") {
+        return Err(format!("未知桌宠模式: {mode}"));
+    }
+    let snap = {
+        let st = app.state::<AppState>();
+        let mut eng = st.engine.lock().map_err(|_| "引擎锁失败".to_string())?;
+        eng.save_settings(&serde_json::json!({ "pet_stage_mode": mode }))?;
+        let chat_title = follow_title(eng.settings.follow_doubao);
+        eng.refresh(RefreshOpts {
+            chat_title,
+            force: false,
+            now: None,
+        })
+    };
+    let _ = app.emit("dounai://snapshot", &snap);
+    Ok(())
+}
+
 /// 切换桌宠点击穿透并立刻刷新快照推送给所有窗口。
 pub fn toggle_pet_click_through(app: &AppHandle) -> Result<(), String> {
     let next = windows::toggle_pet_click_through(app)?;
     let snap = {
         let st = app.state::<AppState>();
         let mut eng = st.engine.lock().map_err(|_| "引擎锁失败".to_string())?;
+        let chat_title = follow_title(eng.settings.follow_doubao);
         eng.refresh(RefreshOpts {
-            chat_title: windows::foreground_chat_title(),
+            chat_title,
             force: false,
             now: None,
         })
@@ -41,8 +72,9 @@ pub fn toggle_pet_roam(app: &AppHandle) -> Result<(), String> {
         let mut eng = st.engine.lock().map_err(|_| "引擎锁失败".to_string())?;
         let next = !eng.settings.pet_roam;
         let _ = eng.save_settings(&serde_json::json!({ "pet_roam": next }))?;
+        let chat_title = follow_title(eng.settings.follow_doubao);
         let snap = eng.refresh(RefreshOpts {
-            chat_title: windows::foreground_chat_title(),
+            chat_title,
             force: false,
             now: None,
         });
@@ -62,8 +94,9 @@ pub fn toggle_pet_mute(app: &AppHandle) -> Result<(), String> {
         let mut eng = st.engine.lock().map_err(|_| "引擎锁失败".to_string())?;
         let next = !eng.settings.pet_muted;
         let _ = eng.save_settings(&serde_json::json!({ "pet_muted": next }))?;
+        let chat_title = follow_title(eng.settings.follow_doubao);
         let snap = eng.refresh(RefreshOpts {
-            chat_title: windows::foreground_chat_title(),
+            chat_title,
             force: false,
             now: None,
         });
@@ -87,8 +120,9 @@ pub fn cycle_theme(app: &AppHandle) -> Result<(), String> {
             _ => "warm",
         };
         let _ = eng.save_settings(&serde_json::json!({ "theme": next }))?;
+        let chat_title = follow_title(eng.settings.follow_doubao);
         let snap = eng.refresh(RefreshOpts {
-            chat_title: windows::foreground_chat_title(),
+            chat_title,
             force: false,
             now: None,
         });
@@ -116,6 +150,7 @@ pub fn spawn_background(app: AppHandle) {
         let mut last_tip = String::new();
         let mut last_budget_day = String::new();
         let mut last_loop_key = String::new();
+        let mut last_doubao_running: Option<bool> = None;
         loop {
             std::thread::sleep(Duration::from_millis(400));
             tick += 1;
@@ -139,6 +174,35 @@ pub fn spawn_background(app: AppHandle) {
                 }
             }
 
+            // 2.5) 随豆包工作启动：每 2 秒检测一次 DoubaoWork.exe 进程状态（启动即拉起面板；退出按设置隐藏或一并退出）。
+            // 独立于下方「8 秒刷新」节流，不受 dirty / tick%20 的 continue 影响。
+            if tick == 1 || tick % 5 == 0 {
+                let running = windows::doubao_work_running();
+                let prev = last_doubao_running.replace(running);
+                let (follow_start, follow_exit) = match app.try_state::<AppState>() {
+                    Some(st) => match st.engine.lock() {
+                        Ok(eng) => (eng.settings.follow_doubao_start, eng.settings.follow_doubao_exit),
+                        Err(_) => (false, false),
+                    },
+                    None => (false, false),
+                };
+                if follow_start {
+                    if let Some(prev) = prev {
+                        if running && !prev {
+                            let _ = windows::set_mode(&app, "panel");
+                            tray::notify(&app, "dounai · 随豆包工作启动", "检测到豆包工作已启动 · 已自动唤出面板");
+                        } else if !running && prev {
+                            if follow_exit {
+                                app.exit(0);
+                                return;
+                            }
+                            windows::hide_floats(&app);
+                            tray::notify(&app, "dounai · 随豆包工作启动", "豆包工作已退出 · 悬浮窗已隐藏，托盘中待命");
+                        }
+                    }
+                }
+            }
+
             // 2) 首轮 / 文件变化 / 每 8 秒刷新一次快照
             let dirty = app
                 .try_state::<AppState>()
@@ -151,8 +215,9 @@ pub fn spawn_background(app: AppHandle) {
             let snap = {
                 let Some(st) = app.try_state::<AppState>() else { continue };
                 let Ok(mut eng) = st.engine.lock() else { continue };
+                let chat_title = follow_title(eng.settings.follow_doubao);
                 eng.refresh(RefreshOpts {
-                    chat_title: windows::foreground_chat_title(),
+                    chat_title,
                     force: false,
                     now: None,
                 })
@@ -167,14 +232,22 @@ pub fn spawn_background(app: AppHandle) {
                 vibrancy::apply_theme(&app, &snap.settings.theme, snap.settings.acrylic);
             }
 
-            // 4) 托盘 tooltip
+            // 4) 托盘 tooltip：与前端统一为「点数 + 当前币种」（点数 = 今日花费 × 1 元对应点数，币种按价目配置换算）
             let ctx_txt = snap
                 .session
                 .as_ref()
                 .and_then(|s| s.context.pct)
                 .map(|v| format!("{v:.0}%"))
                 .unwrap_or_else(|| "—".to_string());
-            let tip = format!("dounai · 今日 ¥{:.3} · 上下文 {}", snap.cost.today_cny, ctx_txt);
+            let sym = snap.pricing.currency_symbol();
+            let disp = snap.pricing.display(snap.cost.today_cny);
+            let money_txt = if disp > 0.0 && disp < 0.01 {
+                format!("{sym}{disp:.4}")
+            } else {
+                format!("{sym}{disp:.2}")
+            };
+            let pts_today = (snap.cost.today_cny * snap.settings.points_per_cny).round();
+            let tip = format!("dounai · 今日 {pts_today:.0} 点（≈{money_txt}） · 上下文 {ctx_txt}");
             if tip != last_tip {
                 last_tip = tip;
                 tray::set_tooltip(&app, &last_tip);
@@ -184,7 +257,7 @@ pub fn spawn_background(app: AppHandle) {
             if snap.settings.budget_notify && snap.settings.daily_budget > 0.0 {
                 if let Some(p) = snap.cost.budget_pct {
                     if p >= 100.0 {
-                        let day: String = snap.generated_at.chars().take(13).collect();
+                        let day: String = snap.generated_at.chars().take(10).collect();
                         if day != last_budget_day {
                             last_budget_day = day;
                             tray::notify(

@@ -37,6 +37,13 @@ pub fn sanitize(mut s: UserSettings) -> UserSettings {
     if !matches!(s.dock_edge.as_str(), "left" | "right") {
         s.dock_edge = "right".into();
     }
+    if !matches!(s.pet_stage_mode.as_str(), "free" | "perch" | "quiet") {
+        s.pet_stage_mode = "free".into();
+    }
+    if !s.pet_scale.is_finite() || s.pet_scale <= 0.0 {
+        s.pet_scale = 1.0;
+    }
+    s.pet_scale = (s.pet_scale.clamp(0.4, 4.0) * 100.0).round() / 100.0;
     let sc = s.ui_scale.round();
     if !matches!(sc as i64, 90 | 100 | 115 | 130) {
         s.ui_scale = 115.0;
@@ -118,6 +125,22 @@ pub fn apply_patch(s: &mut UserSettings, patch: &Value) -> Result<Vec<String>, S
                     }
                 }
             }
+            "pet_stage_mode" => {
+                if let Some(x) = v.as_str() {
+                    if matches!(x, "free" | "perch" | "quiet") {
+                        s.pet_stage_mode = x.into();
+                        applied.push(k.clone());
+                    }
+                }
+            }
+            "pet_scale" => {
+                if let Some(x) = f64_of(v) {
+                    if x.is_finite() && x > 0.0 {
+                        s.pet_scale = (x.clamp(0.4, 4.0) * 100.0).round() / 100.0;
+                        applied.push(k.clone());
+                    }
+                }
+            }
             "ui_scale" => {
                 if let Some(x) = f64_of(v) {
                     let r = x.round();
@@ -163,18 +186,21 @@ pub fn apply_patch(s: &mut UserSettings, patch: &Value) -> Result<Vec<String>, S
                     }
                 }
             }
-            "budget_notify" | "follow_doubao" | "acrylic" | "estimate_cache_hit" | "pet_roam"
-            | "pet_click_through" | "pet_click_open" | "pet_muted" | "always_on_top" | "auto_start" => {
+            "budget_notify" | "follow_doubao" | "follow_doubao_start" | "follow_doubao_exit" | "acrylic" | "estimate_cache_hit" | "pet_roam"
+            | "pet_click_through" | "pet_click_open" | "pet_muted" | "pet_intent_enabled" | "always_on_top" | "auto_start" => {
                 if let Some(x) = bool_of(v) {
                     match k.as_str() {
                         "budget_notify" => s.budget_notify = x,
                         "follow_doubao" => s.follow_doubao = x,
+                        "follow_doubao_start" => s.follow_doubao_start = x,
+                        "follow_doubao_exit" => s.follow_doubao_exit = x,
                         "acrylic" => s.acrylic = x,
                         "estimate_cache_hit" => s.estimate_cache_hit = x,
                         "pet_roam" => s.pet_roam = x,
                         "pet_click_through" => s.pet_click_through = x,
                         "pet_click_open" => s.pet_click_open = x,
                         "pet_muted" => s.pet_muted = x,
+                        "pet_intent_enabled" => s.pet_intent_enabled = x,
                         "always_on_top" => s.always_on_top = x,
                         "auto_start" => s.auto_start = x,
                         _ => {}
@@ -266,6 +292,20 @@ mod tests {
         assert_eq!(s.ui_scale, 115.0);
         apply_patch(&mut s, &json!({"ui_scale": 130})).unwrap();
         assert_eq!(s.ui_scale, 130.0);
+        // 随豆包工作启动 / 退出联动开关：默认关闭（兼容旧 settings.json），可正常写入与读回
+        let s3 = UserSettings::default();
+        assert!(!s3.follow_doubao_start);
+        assert!(!s3.follow_doubao_exit);
+        let applied = apply_patch(&mut s, &json!({"follow_doubao_start": true, "follow_doubao_exit": true})).unwrap();
+        assert!(applied.contains(&"follow_doubao_start".to_string()));
+        assert!(applied.contains(&"follow_doubao_exit".to_string()));
+        assert!(s.follow_doubao_start && s.follow_doubao_exit);
+        // 旧版 JSON 缺少这两个字段时按默认 false 反序列化
+        let mut legacy: serde_json::Value = serde_json::to_value(UserSettings::default()).unwrap();
+        legacy.as_object_mut().unwrap().remove("follow_doubao_start");
+        legacy.as_object_mut().unwrap().remove("follow_doubao_exit");
+        let parsed: UserSettings = serde_json::from_value(legacy).unwrap();
+        assert!(!parsed.follow_doubao_start && !parsed.follow_doubao_exit);
     }
 
     #[test]

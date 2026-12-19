@@ -202,15 +202,24 @@ fn project_of_path(raw: &str) -> Option<String> {
     if norm.len() < 5 {
         return None;
     }
+    // 系统 / 缓存目录精准黑名单（不再一刀切排除整个 C:\Users\，用户目录下的 Desktop / Documents / source\repos 等项目可正常归户）
     if low.contains("\\appdata\\")
         || low.contains("\\temp\\")
-        || low.contains(".doubao")
+        || low.contains("\\downloads\\")
+        || low.contains("\\.cache\\")
+        || low.contains("\\.cargo\\")
+        || low.contains("\\.npm\\")
+        || low.contains("\\.rustup\\")
+        || low.contains("\\.vscode\\")
+        || low.contains("\\.gemini\\")
+        || low.contains("\\.cursor\\")
+        || low.contains("\\.doubao")
+        || low.contains("\\ntuser")
         || low.contains("\\node_modules\\")
-        || low.contains("\\sessions\\")
+        || low.contains("\\.sessions\\")
         || low.contains("tool-results")
         || low.starts_with("c:\\windows")
         || low.starts_with("c:\\program")
-        || low.starts_with("c:\\users\\")
     {
         return None;
     }
@@ -234,9 +243,42 @@ fn project_of_path(raw: &str) -> Option<String> {
     let first_dir = parts[1].to_lowercase();
     if matches!(
         first_dir.as_str(),
-        "wxwork" | "wechat" | "weixin" | "downloads" | "temp" | "windows" | "program files" | "program files (x86)" | "users" | "appdata"
+        "wxwork" | "wechat" | "weixin" | "downloads" | "temp" | "windows" | "program files" | "program files (x86)" | "appdata"
     ) {
         return None;
+    }
+    // C:\Users\<user>\<容器>\<项目>：只接受常见项目容器目录，并截断到具体项目文件夹层级
+    if first_dir == "users" {
+        if parts.len() < 5 {
+            return None;
+        }
+        let container = parts[3].to_lowercase();
+        let grouping = |s: &str| matches!(s, "github" | "repos" | "projects" | "source" | "code" | "workspace");
+        let end = match container.as_str() {
+            "source" => {
+                if parts.get(4).map(|s| s.eq_ignore_ascii_case("repos")).unwrap_or(false) {
+                    6
+                } else {
+                    5
+                }
+            }
+            "documents" | "onedrive" => {
+                if parts.get(4).map(|s| grouping(&s.to_lowercase())).unwrap_or(false) {
+                    6
+                } else {
+                    5
+                }
+            }
+            "desktop" | "projects" | "ideaprojects" | "repos" | "code" | "dev" | "workspace" => 5,
+            _ => return None,
+        };
+        if parts.len() < end {
+            return None;
+        }
+        if parts.len() == end && parts[end - 1].contains('.') {
+            return None; // 容器根目录下的散落文件，不是项目文件夹
+        }
+        return Some(parts[..end].join("\\"));
     }
     let markers = ["src", "src-tauri", "docs", "tests", "scripts", "assets", "public", "packages", "crates", "lib", "backend", "frontend", "app"];
     let mut cut = None;
@@ -1103,7 +1145,6 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-
     #[test]
     fn long_repeat_streak_flags_loop_once() {
         let root = tmp_dir("loop-once");
@@ -1161,6 +1202,16 @@ mod tests {
         // 代码片段里的转义换行 / 聊天软件缓存目录不得成为项目
         assert!(extract_projects(r#"{"code":"H:\\n                    continue\\n                row = grid"}"#).is_empty());
         assert!(extract_projects(r#"{"p":"D:\\WXWork\\1688855784254550\\FileStorage\\x.txt"}"#).is_empty());
+        // P0 回归：C:\Users\<user>\<容器>\<项目> 归户（Desktop / Documents\GitHub / source\repos / IdeaProjects）
+        assert_eq!(extract_projects(r#"{"path":"C:\\Users\\WH\\Desktop\\my-app\\src\\main.ts"}"#), vec!["C:\\Users\\WH\\Desktop\\my-app".to_string()]);
+        assert_eq!(extract_projects(r#"{"path":"C:\\Users\\WH\\Documents\\GitHub\\demo\\README.md"}"#), vec!["C:\\Users\\WH\\Documents\\GitHub\\demo".to_string()]);
+        assert_eq!(extract_projects(r#"{"path":"C:\\Users\\WH\\source\\repos\\Tool\\Program.cs"}"#), vec!["C:\\Users\\WH\\source\\repos\\Tool".to_string()]);
+        assert_eq!(extract_projects(r#"{"path":"C:\\Users\\WH\\IdeaProjects\\server\\pom.xml"}"#), vec!["C:\\Users\\WH\\IdeaProjects\\server".to_string()]);
+        // 系统 / 缓存 / 应用数据目录仍精准排除
+        assert!(extract_projects(r#"{"path":"C:\\Users\\WH\\AppData\\Local\\DoubaoWork\\a.json"}"#).is_empty());
+        assert!(extract_projects(r#"{"path":"C:\\Users\\WH\\.cargo\\registry\\src\\x\\lib.rs"}"#).is_empty());
+        assert!(extract_projects(r#"{"path":"C:\\Users\\WH\\Temp\\scratch\\a.txt"}"#).is_empty());
+        assert!(extract_projects(r#"{"path":"C:\\Users\\WH\\Downloads\\pack\\readme.txt"}"#).is_empty());
     }
 
     #[test]

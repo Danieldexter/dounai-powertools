@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ArrowDownRight, ArrowUpRight, Minus, Sparkles, ChevronDown, ChevronUp } from 'lucide-react';
 import type { ModelCostComparison, PricingConfig, ProjectLedgerRow, SessionSummary } from '../types';
 import { fmtInt, fmtMultiplier, money } from '../lib/format';
+import { simulateModelCostsScoped } from '../lib/api';
 
 type CompareScope = 'today' | 'project' | 'session';
 
@@ -41,11 +42,6 @@ export function ModelCompareCard({
     [sessions],
   );
 
-  if (!compare.length) return null;
-  const current = compare.find((c) => c.is_current) ?? null;
-  const cheaper = compare.filter((c) => !c.is_current && c.cost_cny < (current?.cost_cny ?? Infinity) && c.cost_cny > 0).slice(0, 3);
-  const compactRows = expanded ? compare : [current, ...cheaper].filter((x): x is ModelCostComparison => Boolean(x));
-
   const activeProject = projectOptions.find((p) => p.project === projectPick) ?? projectOptions[0] ?? null;
   const activeSess =
     sessionOptions.find((s) => s.session === sessionPick) ??
@@ -53,40 +49,57 @@ export function ModelCompareCard({
     sessionOptions[0] ??
     null;
 
-  // compare 里的今日费用与倍率成正比；项目/对话用各自当前花费按同一基准等比例缩放
-  // 今日无消耗时 compare 金额全为 0，退化为按倍率比值缩放，保证项目/对话比价仍可用
-  const todayCurrentCost = current?.cost_cny ?? 0;
-  const currentMult = current?.multiplier ?? null;
-  let targetCost = todayCurrentCost;
-  if (wide && scope === 'project' && activeProject) {
-    targetCost = activeProject.cost_cny;
-  } else if (wide && scope === 'session' && activeSess) {
-    targetCost = activeSess.cost_cny;
-  }
-  const scopedRows: ModelCostComparison[] =
-    wide && scope !== 'today'
-      ? compare.map((c) => {
-          const ratio = c.is_current
-            ? 1
-            : todayCurrentCost > 0
-              ? c.cost_cny / todayCurrentCost
-              : currentMult !== null && currentMult > 0
-                ? (c.multiplier ?? 0) / currentMult
-                : 0;
-          const cost = targetCost * ratio;
-          return { ...c, cost_cny: cost, delta_cny: c.is_current ? 0 : cost - targetCost };
-        })
-      : compare;
+  // 「按项目 / 按对话」：让后端用该范围自身的真实 token 量 × 基准价 × 各模型倍率重新试算，
+  // 与「今日用的哪个模型」彻底解耦（历史 0.65x、今天 0.01x 也不会整体偏差 65 倍）
+  const [scoped, setScoped] = useState<ModelCostComparison[] | null>(null);
+  const [scopeLoading, setScopeLoading] = useState(false);
+  const scopedSessionId = wide && scope === 'session' ? activeSess?.session ?? null : null;
+  const scopedProject = wide && scope === 'project' ? activeProject?.project ?? null : null;
+  useEffect(() => {
+    if (!wide || scope === 'today' || (!scopedSessionId && !scopedProject)) {
+      setScoped(null);
+      setScopeLoading(false);
+      return;
+    }
+    let alive = true;
+    setScopeLoading(true);
+    simulateModelCostsScoped({ sessionId: scopedSessionId, project: scopedProject })
+      .then((rows) => {
+        if (alive) {
+          setScoped(rows);
+          setScopeLoading(false);
+        }
+      })
+      .catch(() => {
+        if (alive) {
+          setScoped([]);
+          setScopeLoading(false);
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [wide, scope, scopedSessionId, scopedProject, compare]);
+
+  if (!compare.length) return null;
+  const current = compare.find((c) => c.is_current) ?? null;
+  const cheaper = compare.filter((c) => !c.is_current && c.cost_cny < (current?.cost_cny ?? Infinity) && c.cost_cny > 0).slice(0, 3);
+  const compactRows = expanded ? compare : [current, ...cheaper].filter((x): x is ModelCostComparison => Boolean(x));
+
+  const usingScoped = wide && scope !== 'today';
+  const scopedRows: ModelCostComparison[] = usingScoped ? scoped ?? [] : compare;
   const maxCost = Math.max(...scopedRows.map((c) => c.cost_cny), 1e-9);
+  // 仅用于文案展示该范围「当前花费」，不再参与任何模型金额换算
+  const targetCost = wide && scope === 'project' && activeProject ? activeProject.cost_cny : wide && scope === 'session' && activeSess ? activeSess.cost_cny : current?.cost_cny ?? 0;
   const sessionLabel = activeSess ? activeSess.title || activeSess.session : '';
-  const scopeCaption =
-    !wide
-      ? `按今日真实 Token 量试算：输入 ${(inTok ?? 0) > 0 ? `${((inTok ?? 0) / 1e6).toFixed(2)}M` : '—'} · 输出 ${(outTok ?? 0) > 1e3 ? `${((outTok ?? 0) / 1e3).toFixed(1)}k` : '—'}，假设缓存命中率与当前一致；估算值，非官方报价。`
-      : scope === 'project' && activeProject
-        ? `按项目「${projectShort(activeProject.project)}」累计消耗 ${money(targetCost, pricing)}（${fmtInt(activeProject.turns)} 轮）等比例试算；假设模型结构与缓存命中一致，非官方报价。`
-        : scope === 'session' && activeSess
-          ? `按对话「${sessionLabel}」消耗 ${money(targetCost, pricing)}（${fmtInt(activeSess.turns)} 轮）等比例试算；假设模型结构与缓存命中一致，非官方报价。`
-          : `按今日真实 Token 量试算：输入 ${(inTok ?? 0) > 0 ? `${((inTok ?? 0) / 1e6).toFixed(2)}M` : '—'} · 输出 ${(outTok ?? 0) > 1e3 ? `${((outTok ?? 0) / 1e3).toFixed(1)}k` : '—'}，假设缓存命中率与当前一致；估算值，非官方报价。`;
+  const todayCaption = `按今日真实 Token 量试算：输入 ${(inTok ?? 0) > 0 ? `${((inTok ?? 0) / 1e6).toFixed(2)}M` : '—'} · 输出 ${(outTok ?? 0) > 1e3 ? `${((outTok ?? 0) / 1e3).toFixed(1)}k` : '—'}，假设缓存命中率与当前一致；估算值，非官方报价。`;
+  const scopeCaption = !wide
+    ? todayCaption
+    : scope === 'project' && activeProject
+      ? `按项目「${projectShort(activeProject.project)}」下全部会话的真实 Token 量 × 基准价 × 各模型倍率重新试算（该范围当前花费 ${money(targetCost, pricing)}，${fmtInt(activeProject.turns)} 轮）；与今日所用模型无关，估算值，非官方报价。`
+      : scope === 'session' && activeSess
+        ? `按对话「${sessionLabel}」的真实 Token 量 × 基准价 × 各模型倍率重新试算（该对话当前花费 ${money(targetCost, pricing)}，${fmtInt(activeSess.turns)} 轮）；与今日所用模型无关，估算值，非官方报价。`
+        : todayCaption;
 
   return (
     <div className={`glass-card compare-card${wide ? ' compare-card--wide' : ''}`} style={{ padding: wide ? '14px 16px' : '10px 12px' }}>
@@ -152,7 +165,12 @@ export function ModelCompareCard({
       </div>
 
       {wide ? (
-        <div className="cmp-grid">
+        usingScoped && scopedRows.length === 0 ? (
+          <div className="tiny t-muted" style={{ padding: '10px 2px', textAlign: 'center' }}>
+            {scopeLoading ? '正在按该范围真实 Token 量试算…' : '该范围暂无可试算的 Token 数据'}
+          </div>
+        ) : (
+          <div className="cmp-grid">
           {scopedRows.map((c, idx) => {
             const w = Math.max(2, (c.cost_cny / maxCost) * 100);
             const saving = c.delta_cny < -1e-9;
@@ -188,7 +206,8 @@ export function ModelCompareCard({
               </div>
             );
           })}
-        </div>
+          </div>
+        )
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
           {compactRows.map((c) => {

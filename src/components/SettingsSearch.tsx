@@ -431,6 +431,53 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
             ctrl: <Switch on={!!s.pet_click_through} onChange={(v) => update({ pet_click_through: v })} label="桌宠点击穿透" />,
           },
           {
+            key: 'pet_stage_mode',
+            label: '桌宠模式',
+            hint: '自由漫步 / 停靠豆包顶栏 / 安静陪伴',
+            kws: '桌宠 pet 模式 mode 漫步 自由 停靠 顶栏 perch quiet 安静 陪伴 豆包',
+            ctrl: (
+              <div className="seg">
+                <button type="button" data-active={(s.pet_stage_mode || 'free') === 'free'} onClick={() => update({ pet_stage_mode: 'free' })}>
+                  自由漫步
+                </button>
+                <button type="button" data-active={s.pet_stage_mode === 'perch'} onClick={() => update({ pet_stage_mode: 'perch' })}>
+                  停靠顶栏
+                </button>
+                <button type="button" data-active={s.pet_stage_mode === 'quiet'} onClick={() => update({ pet_stage_mode: 'quiet' })}>
+                  安静陪伴
+                </button>
+              </div>
+            ),
+          },
+          {
+            key: 'pet_muted',
+            label: '桌宠静音',
+            hint: '关闭全部合成音效',
+            kws: '桌宠 pet 静音 mute 声音 音效 audio 关闭',
+            ctrl: <Switch on={!!s.pet_muted} onChange={(v) => update({ pet_muted: v })} label="桌宠静音" />,
+          },
+          {
+            key: 'pet_intent_enabled',
+            label: '桌宠意图互动',
+            hint: '夸奖 / 感谢 / 吐槽时桌宠回应表情（纯本地规则，零网络）',
+            kws: '桌宠 pet 意图 intent 互动 表情 夸奖 吐槽 情绪 开关',
+            ctrl: <Switch on={s.pet_intent_enabled !== false} onChange={(v) => update({ pet_intent_enabled: v })} label="桌宠意图互动" />,
+          },
+          {
+            key: 'pet_scale',
+            label: '桌宠大小',
+            hint: 'Ctrl+滚轮缩放（40%–400%），Ctrl+0 还原；也可在这里一键重置',
+            kws: '桌宠 pet 缩放 大小 scale 尺寸 重置 还原 100%',
+            ctrl: (
+              <span className="row gap-4">
+                <span style={{ fontSize: '0.78rem', opacity: 0.75, minWidth: 42, textAlign: 'right' }}>{Math.round((s.pet_scale ?? 1) * 100)}%</span>
+                <button type="button" className="btn" style={{ height: 24, fontSize: '0.76rem', padding: '0 8px' }} onClick={() => update({ pet_scale: 1 })}>
+                  重置 100%
+                </button>
+              </span>
+            ),
+          },
+          {
             key: 'dock_edge',
             label: '边缘光刃吸附',
             kws: '光刃 dock 边缘 edge 左 右 吸附',
@@ -471,6 +518,26 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
             label: '开机自动启动',
             kws: '开机 自启 auto start 启动 登录',
             ctrl: <Switch on={!!s.auto_start} onChange={(v) => update({ auto_start: v })} label="开机自动启动" />,
+          },
+          {
+            key: 'follow_doubao_start',
+            label: '随豆包工作启动',
+            hint: '托盘常驻后台，检测到豆包工作运行时自动唤出面板（开启时同步打开开机自启）',
+            kws: '随豆包 启动 跟随 自动 拉起 托盘 守护 doubaowork follow start 开机 自动启动 联动 一键',
+            ctrl: (
+              <Switch
+                on={!!s.follow_doubao_start}
+                onChange={(v) => update(v ? { follow_doubao_start: true, auto_start: true } : { follow_doubao_start: false })}
+                label="随豆包工作启动"
+              />
+            ),
+          },
+          {
+            key: 'follow_doubao_exit',
+            label: '豆包工作退出时一并退出',
+            hint: '关闭 = 豆包工作退出时仅隐藏悬浮窗，留在托盘等待下次启动',
+            kws: '豆包 退出 一并 关闭 隐藏 托盘 exit quit 跟随 联动',
+            ctrl: <Switch on={!!s.follow_doubao_exit} onChange={(v) => update({ follow_doubao_exit: v })} label="豆包工作退出时一并退出" />,
           },
         ],
       },
@@ -543,7 +610,7 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
         ],
       },
     ];
-  }, [JSON.stringify(settings), JSON.stringify(modelNames)]);
+  }, [JSON.stringify(settings), JSON.stringify(modelNames), reportRange]);
 
   const query = q.trim().toLowerCase();
   const filtered = useMemo(() => {

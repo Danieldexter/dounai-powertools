@@ -1,4 +1,4 @@
-//! 本地轻量意图检测：给桌宠用的「夸奖 / 感谢 / 打招呼 / 被批评 / 提问」五类短句识别。
+//! 本地轻量意图检测：给桌宠用的「夸奖 / 感谢 / 打招呼 / 被批评 / 提问 / 大笑 / 唱跳篮球」七类短句识别。
 //!
 //! 设计原则：纯本地规则、零网络、零依赖；只做粗粒度情绪触发，不做语义理解；
 //! 宁可漏判也不误判（长需求、代码、工作请求、否定句一律不触发）。
@@ -22,6 +22,8 @@ pub enum PetIntentKind {
     Greet,
     Scold,
     Question,
+    Laugh,
+    Basketball,
 }
 
 impl PetIntentKind {
@@ -32,6 +34,8 @@ impl PetIntentKind {
             PetIntentKind::Greet => "greet",
             PetIntentKind::Scold => "scold",
             PetIntentKind::Question => "question",
+            PetIntentKind::Laugh => "laugh",
+            PetIntentKind::Basketball => "basketball",
         }
     }
 }
@@ -49,6 +53,19 @@ fn strip_tail(s: &str) -> &str {
 
 fn has_any(s: &str, words: &[&str]) -> bool {
     words.iter().any(|w| s.contains(w))
+}
+
+/// 把文本拆成 ASCII 单词序列（连续字母/数字为一段，其余字符作分隔符）。
+/// 英文词表按整词比对，避免 `dumb` 命中 `breadcrumb`、`awful` 命中 `lawful`、`fool` 命中 `foolproof`。
+fn ascii_words(low_raw: &str) -> Vec<&str> {
+    low_raw
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+fn has_word(words: &[&str], w: &str) -> bool {
+    words.iter().any(|x| *x == w)
 }
 
 fn has_work_noun(s: &str) -> bool {
@@ -74,7 +91,7 @@ fn find_char_seq(hay: &[char], needle: &[char]) -> Option<usize> {
     (0..=hay.len() - needle.len()).find(|&i| hay[i..i + needle.len()] == *needle)
 }
 
-fn scold_score(compact_s: &str, chars: &[char]) -> i32 {
+fn scold_score(compact_s: &str, chars: &[char], low_raw: &str) -> i32 {
     let work = has_work_noun(compact_s);
     let has_you = compact_s.contains('你') || compact_s.contains('您');
     // 带工作名词但没有指向「你」的抱怨（“这个垃圾接口又报错了”）不当作骂桌宠
@@ -141,13 +158,13 @@ fn scold_score(compact_s: &str, chars: &[char]) -> i32 {
         }
     }
 
-    // 英文常见吐槽（需带 you 或不含工作名词）；compact 已去掉空格，直接按子串匹配
-    let low = compact_s.to_ascii_lowercase();
+    // 英文常见吐槽（需带 you 或不含工作名词）；按 ASCII 整词边界匹配，不再用去空格后的子串
+    let words = ascii_words(low_raw);
     const EN_INSULT: &[&str] = &["stupid", "idiot", "dumb", "useless", "moron", "loser", "fool", "rubbish", "terrible", "awful"];
-    if EN_INSULT.iter().any(|w| low.contains(w)) && (low.contains("you") || !work) {
+    if EN_INSULT.iter().any(|w| has_word(&words, w)) && (has_word(&words, "you") || !work) {
         score += 3;
     }
-    if low.contains("shutup") {
+    if has_word(&words, "shutup") || words.windows(2).any(|p| p[0] == "shut" && p[1] == "up") {
         score += 3;
     }
     score
@@ -166,7 +183,7 @@ fn thanks_score(compact_s: &str) -> i32 {
     s
 }
 
-fn praise_score(compact_s: &str, chars: &[char]) -> i32 {
+fn praise_score(compact_s: &str, chars: &[char], low_raw: &str) -> i32 {
     // 反问/质疑能力（“你厉害吗？”“你行不行”）不算夸奖
     if has_any(compact_s, &["厉害吗", "牛吗", "棒吗", "聪明吗", "厉害不厉害", "牛不牛", "行不行"]) {
         return 0;
@@ -176,7 +193,7 @@ fn praise_score(compact_s: &str, chars: &[char]) -> i32 {
         return 0;
     }
     const STRONG: &[&str] = &[
-        "好厉害", "太厉害", "真厉害", "很厉害", "厉害", "太棒了", "真棒", "好棒", "很棒", "棒极了", "棒", "太牛了",
+        "好厉害", "太厉害", "真厉害", "很厉害", "厉害", "太棒了", "真棒", "好棒", "很棒", "棒极了", "太牛了",
         "真牛", "好牛", "牛逼", "牛b", "牛啊", "太强了", "好强", "真强", "很强", "优秀", "给力", "靠谱", "聪明",
         "天才", "绝了", "完美", "无敌", "666", "专业", "高效", "爱了", "真乖", "好乖", "干得好", "做得好", "好样的",
         "太可爱了", "好可爱", "真可爱", "可爱", "太赞了", "点赞", "太神了", "神了", "太稳了", "牛牛的", "好样的",
@@ -207,9 +224,71 @@ fn praise_score(compact_s: &str, chars: &[char]) -> i32 {
             from = i + wc.len();
         }
     }
-    // 英文夸奖
-    const EN_PHRASES: &[&str] = &["awesome", "amazing", "greatjob", "goodjob", "welldone", "brilliant", "genius", "perfect", "youarethebest", "socool", "verynice", "nicework"];
+    // 英文夸奖：单字按 ASCII 整词边界匹配（避免 "perfectly" 之类子串误判），连写短语仍按去空格形式匹配
+    const EN_WORDS: &[&str] = &["awesome", "amazing", "brilliant", "genius", "perfect"];
+    let words = ascii_words(low_raw);
+    if EN_WORDS.iter().any(|w| has_word(&words, w)) {
+        s += 3;
+    }
+    const EN_PHRASES: &[&str] = &["greatjob", "goodjob", "welldone", "youarethebest", "socool", "verynice", "nicework"];
     if EN_PHRASES.iter().any(|w| compact_s.contains(w)) {
+        s += 3;
+    }
+    s
+}
+
+/// 大笑短句：哈哈 / 笑死 / 笑哭表情 / lol 等。长需求、带工作名词或工作动词的消息一律不触发（宁可漏判）。
+fn laugh_score(compact_s: &str, low_raw: &str) -> i32 {
+    if compact_s.chars().count() > 24 || has_work_verb(compact_s) || has_work_noun(compact_s) {
+        return 0;
+    }
+    let mut s = 0;
+    if compact_s.contains("哈哈") {
+        s += 3;
+    }
+    const MILD: &[&str] = &[
+        "笑死", "笑不活", "笑喷", "笑抽", "绷不住", "蚌埠住", "太好笑", "好搞笑", "逗死我", "乐死我", "笑出眼泪",
+        "笑出鹅叫", "笑的肚子疼", "笑得肚子疼", "嘿嘿", "嘻嘻",
+    ];
+    if has_any(compact_s, MILD) {
+        s += 3;
+    }
+    if compact_s.contains('🤣') || compact_s.contains('😂') {
+        s += 2;
+    }
+    let words = ascii_words(low_raw);
+    const EN_LAUGH: &[&str] = &["lol", "lmao", "lmfao", "rofl", "haha", "hahaha", "hahahaha", "hehe", "xd"];
+    if EN_LAUGH.iter().any(|w| has_word(&words, w))
+        || words.iter().any(|w| w.len() >= 4 && w.chars().all(|c| c == 'h' || c == 'a'))
+    {
+        s += 3;
+    }
+    s
+}
+
+/// 唱跳篮球短句：篮球 / 运球 / 唱跳 rap / ikun / 鸡你太美 / 练习时长两年半 等。
+/// 长需求、带工作名词或工作动词的消息一律不触发（宁可漏判，也不抢工作指令的戏）。
+fn basketball_score(compact_s: &str, low_raw: &str) -> i32 {
+    if compact_s.chars().count() > 24 || has_work_verb(compact_s) || has_work_noun(compact_s) {
+        return 0;
+    }
+    const STRONG: &[&str] = &[
+        "打篮球", "唱跳rap", "唱跳篮球", "鸡你太美", "只因你太美", "练习时长两年半", "两年半", "铁山靠",
+        "爱坤", "ikun", "坤坤", "蔡徐坤", "胯下运球", "花式运球", "篮球舞", "拍篮球", "运球",
+    ];
+    let mut s = 0;
+    if has_any(compact_s, STRONG) {
+        s += 3;
+    }
+    if compact_s.contains("篮球") {
+        s += 2;
+    }
+    // 「唱、跳、rap、篮球」这类带顿号 / 空格的写法：三个元素都出现才算唱跳篮球
+    if compact_s.contains('唱') && compact_s.contains('跳') && compact_s.contains("rap") {
+        s += 3;
+    }
+    let words = ascii_words(low_raw);
+    if has_word(&words, "ikun") || has_word(&words, "kun") || has_word(&words, "cxk") {
         s += 3;
     }
     s
@@ -281,13 +360,16 @@ pub fn classify(raw: &str) -> Option<(&'static str, f64)> {
     }
     let chars: Vec<char> = compact_s.chars().collect();
 
-    let scold = scold_score(&compact_s, &chars);
+    let low_raw = text.to_ascii_lowercase();
+    let scold = scold_score(&compact_s, &chars, &low_raw);
     let thanks = thanks_score(&compact_s);
-    let praise = praise_score(&compact_s, &chars);
+    let praise = praise_score(&compact_s, &chars, &low_raw);
     let greet = is_greet(&compact_s);
     let question = is_question(&compact_s);
+    let laugh = laugh_score(&compact_s, &low_raw);
+    let basketball = basketball_score(&compact_s, &low_raw);
 
-    // 优先级：批评 > 感谢 > 夸奖 > 打招呼 > 提问
+    // 优先级：批评 > 感谢 > 夸奖 > 大笑 > 唱跳篮球 > 打招呼 > 提问
     if scold >= 3 && scold >= praise && scold >= thanks {
         return Some((PetIntentKind::Scold.as_str(), (0.62 + 0.07 * scold as f64).min(0.96)));
     }
@@ -296,6 +378,12 @@ pub fn classify(raw: &str) -> Option<(&'static str, f64)> {
     }
     if praise >= 2 {
         return Some((PetIntentKind::Praise.as_str(), (0.62 + 0.05 * praise as f64).min(0.95)));
+    }
+    if laugh >= 2 {
+        return Some((PetIntentKind::Laugh.as_str(), (0.72 + 0.05 * laugh as f64).min(0.95)));
+    }
+    if basketball >= 2 {
+        return Some((PetIntentKind::Basketball.as_str(), (0.72 + 0.05 * basketball as f64).min(0.95)));
     }
     if greet {
         return Some((PetIntentKind::Greet.as_str(), 0.86));
@@ -360,5 +448,72 @@ mod tests {
         assert_eq!(kind("```\n谢谢\n```"), None);
         assert_eq!(kind(&"谢谢".repeat(80)), None);
         assert_eq!(kind("谢谢你，但是你真笨"), Some("scold"));
+    }
+
+    #[test]
+    fn english_word_boundary_no_false_scold() {
+        // 英文词表按整词匹配：包含 dumb / awful / fool 的长单词不应命中「被批评」
+        assert_eq!(kind("breadcrumb"), None);
+        assert_eq!(kind("lawful"), None);
+        assert_eq!(kind("foolproof"), None);
+        // 真正的英文吐槽仍能命中
+        assert_eq!(kind("You are dumb"), Some("scold"));
+        assert_eq!(kind("you fool!"), Some("scold"));
+        assert_eq!(kind("shut up"), Some("scold"));
+        assert_eq!(kind("this is awful"), Some("scold"));
+        // 英文夸奖按整词匹配
+        assert_eq!(kind("Perfect!"), Some("praise"));
+        assert_eq!(kind("perfectly fine"), None);
+    }
+
+    #[test]
+    fn single_char_bang_no_longer_false_praise() {
+        // 单字「棒」已从词表移除，只保留 好棒 / 真棒 / 太棒了 / 很棒 等组合
+        assert_eq!(kind("画个棒状图"), None);
+        assert_eq!(kind("帮我画个棒状图"), None);
+        assert_eq!(kind("棒"), None);
+        assert_eq!(kind("好棒"), Some("praise"));
+        assert_eq!(kind("真棒"), Some("praise"));
+        assert_eq!(kind("太棒了"), Some("praise"));
+        assert_eq!(kind("很棒"), Some("praise"));
+    }
+
+    #[test]
+    fn laugh_phrases() {
+        assert_eq!(kind("哈哈哈"), Some("laugh"));
+        assert_eq!(kind("哈哈哈哈笑死我了"), Some("laugh"));
+        assert_eq!(kind("笑不活了哈哈哈"), Some("laugh"));
+        assert_eq!(kind("绷不住了"), Some("laugh"));
+        assert_eq!(kind("🤣🤣"), Some("laugh"));
+        assert_eq!(kind("lol"), Some("laugh"));
+        assert_eq!(kind("hahahaha"), Some("laugh"));
+        assert_eq!(kind("Hehe!"), Some("laugh"));
+        // 工作指令 / 含工作名词里出现「哈哈」不误判
+        assert_eq!(kind("帮我改一下哈哈镜页面的样式"), None);
+        assert_eq!(kind("哈哈哈哈这个接口又报错了"), None);
+        // 夸奖 / 感谢优先于大笑
+        assert_eq!(kind("哈哈哈你太棒了"), Some("praise"));
+        assert_eq!(kind("哈哈哈谢谢你"), Some("thanks"));
+        // 普通提问不误判为大笑
+        assert_eq!(kind("今天天气怎么样？"), Some("question"));
+    }
+
+    #[test]
+    fn basketball_phrases() {
+        assert_eq!(kind("打篮球"), Some("basketball"));
+        assert_eq!(kind("来段唱跳rap篮球"), Some("basketball"));
+        assert_eq!(kind("唱、跳、rap、篮球"), Some("basketball"));
+        assert_eq!(kind("鸡你太美"), Some("basketball"));
+        assert_eq!(kind("只因你太美"), Some("basketball"));
+        assert_eq!(kind("练习时长两年半"), Some("basketball"));
+        assert_eq!(kind("ikun!"), Some("basketball"));
+        assert_eq!(kind("cxk 打篮球"), Some("basketball"));
+        assert_eq!(kind("蔡徐坤"), Some("basketball"));
+        // 工作指令 / 含工作名词里出现「篮球」不误判
+        assert_eq!(kind("帮我写一个篮球计分页面"), None);
+        assert_eq!(kind("这个篮球游戏的代码有个bug"), None);
+        // 大笑优先于篮球；普通提问仍走提问
+        assert_eq!(kind("哈哈哈 鸡你太美"), Some("laugh"));
+        assert_eq!(kind("今天天气怎么样？"), Some("question"));
     }
 }

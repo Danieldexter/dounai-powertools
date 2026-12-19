@@ -105,6 +105,18 @@ pub struct AggRow {
     pub turns: i64,
 }
 
+impl AggRow {
+    /// 把另一聚合行累加到自身（各 token 计数与轮次均线性可加）
+    pub fn merge_from(&mut self, o: &AggRow) {
+        self.in_tok += o.in_tok;
+        self.out_tok += o.out_tok;
+        self.explicit_in += o.explicit_in;
+        self.explicit_cache += o.explicit_cache;
+        self.est_in_base += o.est_in_base;
+        self.turns += o.turns;
+    }
+}
+
 /// 趋势聚合桶：保留模型维度与「显式缓存 / 估算缓存」拆分，供引擎按真实计费口径算费用。
 #[derive(Clone, Debug, Default)]
 pub struct DayModelBucket {
@@ -394,6 +406,89 @@ impl HistoryStore {
                 },
             )
             .unwrap_or_default()
+    }
+
+    /// 按 `COALESCE(model, '')` 分组的聚合（时间窗内），保留显式缓存/估算缓存拆分。
+    /// 空模型由调用方回退当前解析模型；跨模型混用的历史由各模型分别 `agg_cost_cny` 后求和。
+    pub fn agg_since_by_model(&self, since: f64) -> Vec<(String, AggRow)> {
+        let mut out = Vec::new();
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT COALESCE(model,'') m, COALESCE(SUM(in_tok),0), COALESCE(SUM(out_tok),0), \
+             COALESCE(SUM(CASE WHEN cache_explicit=1 THEN in_tok ELSE 0 END),0), \
+             COALESCE(SUM(CASE WHEN cache_explicit=1 THEN cache_in_tok ELSE 0 END),0), \
+             COALESCE(SUM(CASE WHEN cache_explicit=1 THEN 0 ELSE in_tok END),0), COUNT(*) \
+             FROM turns_v2 WHERE ts >= ?1 GROUP BY m ORDER BY m",
+        ) else {
+            return out;
+        };
+        let rows = stmt.query_map(params![since], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                AggRow {
+                    in_tok: r.get(1)?,
+                    out_tok: r.get(2)?,
+                    explicit_in: r.get(3)?,
+                    explicit_cache: r.get(4)?,
+                    est_in_base: r.get(5)?,
+                    turns: r.get(6)?,
+                    ..AggRow::default()
+                },
+            ))
+        });
+        if let Ok(rows) = rows {
+            out.extend(rows.filter_map(|x| x.ok()));
+        }
+        out
+    }
+
+    /// 全量按「会话 × Agent × 模型」三维聚合（供会话 / 子智能体 / 项目账单按真实行模型计费）。
+    pub fn agg_all_by_session_agent_model(&self) -> Vec<(String, String, String, AggRow)> {
+        let mut out = Vec::new();
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT session_id, agent, COALESCE(model,'') m, COALESCE(SUM(in_tok),0), COALESCE(SUM(out_tok),0), \
+             COALESCE(SUM(CASE WHEN cache_explicit=1 THEN in_tok ELSE 0 END),0), \
+             COALESCE(SUM(CASE WHEN cache_explicit=1 THEN cache_in_tok ELSE 0 END),0), \
+             COALESCE(SUM(CASE WHEN cache_explicit=1 THEN 0 ELSE in_tok END),0), COUNT(*) \
+             FROM turns_v2 GROUP BY session_id, agent, m",
+        ) else {
+            return out;
+        };
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                AggRow {
+                    in_tok: r.get(3)?,
+                    out_tok: r.get(4)?,
+                    explicit_in: r.get(5)?,
+                    explicit_cache: r.get(6)?,
+                    est_in_base: r.get(7)?,
+                    turns: r.get(8)?,
+                    ..AggRow::default()
+                },
+            ))
+        });
+        if let Ok(rows) = rows {
+            out.extend(rows.filter_map(|x| x.ok()));
+        }
+        out
+    }
+
+    /// 给定会话集合的（输入, 输出）token 合计（跨会话下全部 Agent），供「按对话 / 按项目」换模型比价试算
+    pub fn tokens_for_sessions(&self, session_ids: &[String]) -> (i64, i64) {
+        if session_ids.is_empty() {
+            return (0, 0);
+        }
+        let placeholders = vec!["?"; session_ids.len()].join(",");
+        let sql = format!(
+            "SELECT COALESCE(SUM(in_tok),0), COALESCE(SUM(out_tok),0) FROM turns_v2 WHERE session_id IN ({placeholders})"
+        );
+        let Ok(mut stmt) = self.conn.prepare(&sql) else {
+            return (0, 0);
+        };
+        stmt.query_row(rusqlite::params_from_iter(session_ids.iter()), |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+            .unwrap_or((0, 0))
     }
 
     pub fn turns_for(&self, session_id: &str, agent: &str, limit: i64) -> Vec<TurnDbRow> {

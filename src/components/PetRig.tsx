@@ -1,8 +1,9 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { buildPetSvg, type PetEyes, type PetMood } from '../lib/pet';
 import { LOOP_ALERT_WINDOW_S, recentSessionAnomalies } from '../lib/anomaly';
 import type { SnapshotPayload } from '../types';
+import headAvatar from '../../assets/pet/2d5/source/head_avatar.webp';
 
 export function PetRig({
   scopeId,
@@ -28,27 +29,32 @@ export function PetRig({
   return <div className={'pet-host ' + className} style={style} aria-hidden="true" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
-/** 30×30（可缩放）玻璃圆章：裁剪 pet_rig（viewBox 106 34 310 464）头部区域映射当前情绪 */
+/** 30×30（可缩放）玻璃圆章：改用轻量头部裁剪图（约 6–10KB WebP），不再往 DOM 重复内联 178KB 完整骨架 SVG */
 export function PetAvatar({ mood = 'neutral', eyes = 'open', size = 30 }: { mood?: PetMood; eyes?: PetEyes; size?: number }) {
-  const rawId = useId();
-  const scopeId = 'petMini' + rawId.replace(/[^a-zA-Z0-9]/g, '');
-  // 头部（含头发）在 512 坐标系里约 256 单位宽、中心 (256,176)，让圆章里露出整颗脑袋
-  const scale = (size * 0.98) / 256;
-  const hostStyle: CSSProperties = {
-    position: 'absolute',
-    width: 310 * scale,
-    height: 464 * scale,
-    left: size / 2 - (256 - 106) * scale,
-    top: size / 2 - (176 - 34) * scale,
-    pointerEvents: 'none',
-  };
+  void eyes;
+  // 不同情绪用轻量 CSS 滤镜区分：打盹略暗去饱和、告警偏暖、开心微提亮
+  const filter =
+    mood === 'sleep'
+      ? 'saturate(.72) brightness(.94)'
+      : mood === 'alert'
+        ? 'saturate(1.18) hue-rotate(-8deg)'
+        : mood === 'happy'
+          ? 'saturate(1.12) brightness(1.04)'
+          : mood === 'shy'
+            ? 'saturate(1.1) hue-rotate(8deg)'
+            : undefined;
   return (
     <div
       className="mini-pet"
       style={{ width: size, height: size, borderRadius: '50%', position: 'relative', overflow: 'hidden', flex: 'none' }}
       aria-hidden="true"
     >
-      <PetRig scopeId={scopeId} mood={mood} eyes={eyes} style={hostStyle} />
+      <img
+        src={headAvatar}
+        alt=""
+        draggable={false}
+        style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block', filter, pointerEvents: 'none', userSelect: 'none' }}
+      />
     </div>
   );
 }
@@ -77,11 +83,17 @@ export function derivePetState(s: SnapshotPayload | null): PetState {
   if (warn) {
     return { mood: 'warn', alert: warn.summary, shaking: false, title: '最近有工具报错 / 压缩回落' };
   }
-  // 本地意图检测：用户夸/谢/打招呼 → 开心，骂/批评 → 害羞脸红，提问 → 思考（约 4.5s 后回工作状态）
+  // 本地意图检测：用户夸/谢/打招呼 → 开心，哈哈/笑死 → 捧腹大笑，唱跳篮球 → 打篮球，骂/批评 → 害羞脸红，提问 → 思考（约 4.5s 后回工作状态）
   const pi = s.pet_intent;
   if (pi && recent(pi.ts, 4.5)) {
     if (pi.kind === 'scold') {
       return { mood: 'shy', alert: null, shaking: false, title: '被批评了，有点不好意思…' };
+    }
+    if (pi.kind === 'laugh') {
+      return { mood: 'happy', alert: null, shaking: false, title: '被你逗得捧腹大笑哈哈哈' };
+    }
+    if (pi.kind === 'basketball') {
+      return { mood: 'happy', alert: null, shaking: false, title: '唱跳 Rap 打篮球～' };
     }
     if (pi.kind === 'praise' || pi.kind === 'thanks' || pi.kind === 'greet') {
       return { mood: 'happy', alert: null, shaking: false, title: '被你夸到啦，好开心！' };

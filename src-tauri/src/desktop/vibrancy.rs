@@ -89,8 +89,24 @@ pub fn clip_window_region(hwnd_ptr: *mut core::ffi::c_void, width: u32, height: 
     }
 }
 
+/// 清除窗口区域裁剪（恢复完整矩形）：分析台最大化 / 全屏时调用，避免四角被 20px 圆角裁掉透出桌面。
+#[cfg(target_os = "windows")]
+pub fn clear_window_region(hwnd_ptr: *mut core::ffi::c_void) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{SetWindowRgn, HRGN};
+    unsafe {
+        let _ = SetWindowRgn(HWND(hwnd_ptr), HRGN::default(), true);
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub fn clip_webview(window: &tauri::WebviewWindow, label: &str) {
+    if window.is_maximized().unwrap_or(false) {
+        if let Ok(hwnd) = window.hwnd() {
+            clear_window_region(hwnd.0);
+        }
+        return;
+    }
     let Some(radius) = corner_radius(label) else { return };
     let (Ok(hwnd), Ok(size), Ok(scale)) = (window.hwnd(), window.outer_size(), window.scale_factor()) else { return };
     clip_window_region(hwnd.0, size.width, size.height, radius, scale);

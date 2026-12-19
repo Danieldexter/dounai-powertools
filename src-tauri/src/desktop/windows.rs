@@ -273,3 +273,47 @@ pub fn foreground_chat_title() -> Option<String> {
 pub fn foreground_chat_title() -> Option<String> {
     None
 }
+
+/// 是否检测到豆包工作正在运行（进程名 `DoubaoWork.exe`）。
+/// 用 Toolhelp 进程快照枚举，单次开销极小，供后台线程 2 秒一次的轻量轮询；
+/// 快照失败时保守返回 true，避免误隐藏 / 误退出。
+#[cfg(target_os = "windows")]
+pub fn doubao_work_running() -> bool {
+    use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return true;
+        };
+        if snap == INVALID_HANDLE_VALUE {
+            return true;
+        }
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut found = false;
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                if name.eq_ignore_ascii_case("DoubaoWork.exe") {
+                    found = true;
+                    break;
+                }
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+        found
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn doubao_work_running() -> bool {
+    true
+}

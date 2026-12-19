@@ -149,6 +149,60 @@ export async function simulateModelCosts(range: RangeKey): Promise<ModelCostComp
   return demoCompare(demoCatalog());
 }
 
+/**
+ * 「按对话 / 按项目」换模型比价：后端按该范围自身真实 token 量 × 基准价 × 各模型倍率试算，
+ * 不再拿今日全局模型的费用当分母（与今日模型无关）。
+ */
+export async function simulateModelCostsScoped(opts: { sessionId?: string | null; project?: string | null }): Promise<ModelCostComparison[]> {
+  if (isTauri) {
+    return invoke<ModelCostComparison[]>('simulate_model_costs_scoped', {
+      sessionId: opts.sessionId ?? null,
+      project: opts.project ?? null,
+    });
+  }
+  const s = getDemo();
+  let inTok = 0;
+  let outTok = 0;
+  if (opts.sessionId) {
+    const sess = s.sessions.find((x) => x.session === opts.sessionId);
+    inTok = sess?.billed_input_tokens ?? 0;
+    outTok = sess?.out_tokens ?? 0;
+  } else if (opts.project) {
+    const row = s.project_ledger?.find((p) => p.project === opts.project);
+    for (const ps of row?.sessions ?? []) {
+      const sess = s.sessions.find((x) => x.session === ps.session);
+      inTok += sess?.billed_input_tokens ?? 0;
+      outTok += sess?.out_tokens ?? 0;
+    }
+  } else {
+    inTok = s.cost.today_in;
+    outTok = s.cost.today_out;
+  }
+  if (inTok <= 0 && outTok <= 0) return [];
+  const base = s.pricing.models['*'] ?? Object.values(s.pricing.models)[0];
+  if (!base) return [];
+  const r = s.settings.estimate_cache_hit ? Math.min(0.99, Math.max(0, s.settings.cache_hit_rate)) : 0;
+  const baseCost = (inTok * ((1 - r) * base.input + r * base.cache_input) + outTok * base.output) / 1e6;
+  const catalog = demoCatalog();
+  const multOf = (c: (typeof catalog)[number]) => (c.multiplier !== null ? c.multiplier : c.name.includes('自动') || c.note.includes('免费') ? 0 : 1);
+  const cur = catalog.find((c) => c.name === 'DeepSeek V4.1 Flash');
+  const curCost = baseCost * (cur ? multOf(cur) : 0.01);
+  return catalog
+    .map((c) => {
+      const cost = baseCost * multOf(c);
+      return {
+        key: c.key,
+        name: c.name,
+        multiplier: c.multiplier,
+        cost_cny: Math.round(cost * 10000) / 10000,
+        delta_cny: Math.round((cost - curCost) * 10000) / 10000,
+        is_current: c.name === 'DeepSeek V4.1 Flash',
+        note: c.note,
+      };
+    })
+    .sort((a, b) => a.cost_cny - b.cost_cny || a.name.localeCompare(b.name));
+}
+
 export async function exportSessionMarkdown(sessionId: string, opts: MdExportOptions): Promise<ExportResult> {
   if (isTauri) {
     return invoke<ExportResult>('export_session_markdown', { sessionId, opts });

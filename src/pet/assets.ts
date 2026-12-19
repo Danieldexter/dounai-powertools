@@ -17,7 +17,10 @@ export type PetAction =
   | 'work'
   | 'thumb'
   | 'panic'
-  | 'shy';
+  | 'shy'
+  | 'laugh'
+  | 'clone'
+  | 'basketball';
 
 export const PET_ACTIONS_META: Record<PetAction, { label: string; tip?: string }> = {
   idle: { label: '待机呼吸' },
@@ -37,6 +40,9 @@ export const PET_ACTIONS_META: Record<PetAction, { label: string; tip?: string }
   thumb: { label: '举手欢呼点赞' },
   panic: { label: '抱头惊慌告警' },
   shy: { label: '不好意思脸红线线' },
+  laugh: { label: '捧腹大笑' },
+  clone: { label: '分身术' },
+  basketball: { label: '唱跳打篮球' },
 };
 
 /** 舞台宠物盒尺寸（px）：pet_rig.svg viewBox 310×464 → 高 220、宽 148（等比 meet 居中） */

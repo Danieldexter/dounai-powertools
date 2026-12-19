@@ -77,6 +77,7 @@ pub fn run() -> Result<(), String> {
             commands::get_subagents,
             commands::get_context_audit,
             commands::simulate_model_costs,
+            commands::simulate_model_costs_scoped,
             commands::export_session_markdown,
             commands::export_config_bundle,
             commands::import_config_bundle,
@@ -102,41 +103,74 @@ pub fn run() -> Result<(), String> {
                     *slot = watcher;
                 }
             }
-            // 全局热键 Alt+Shift+P / Alt+Shift+W
+            // 全局热键（从设置读取 hotkey_panel / hotkey_pet_click_through）
             desktop::hotkeys::register(&handle);
-            // 初始材质（warm 主题 + Acrylic；真实主题会在首轮快照后按设置重新应用）
-            desktop::vibrancy::apply_theme(&handle, "warm", true);
+            // 启动即按已保存设置恢复材质 / 置顶 / 桌宠点击穿透（不等首轮快照）
+            let (theme, acrylic, always_on_top, pet_click_through, follow_doubao_start) = handle
+                .try_state::<AppState>()
+                .and_then(|st| {
+                    st.engine.lock().ok().map(|e| {
+                        (
+                            e.settings.theme.clone(),
+                            e.settings.acrylic,
+                            e.settings.always_on_top,
+                            e.settings.pet_click_through,
+                            e.settings.follow_doubao_start,
+                        )
+                    })
+                })
+                .unwrap_or_else(|| ("warm".to_string(), true, true, false, false));
+            desktop::vibrancy::apply_theme(&handle, &theme, acrylic);
+            desktop::pet_stage::set_manual_through(pet_click_through);
+            if let Some(w) = handle.get_webview_window("pet") {
+                let _ = w.set_ignore_cursor_events(pet_click_through);
+            }
+            if !always_on_top {
+                let _ = desktop::windows::set_floats_always_on_top(&handle, false);
+            }
             // 恢复上次窗口几何（面板 480×740 记忆尺寸 / 看板自适应工作区与最大化状态）
             desktop::geometry::restore(&handle);
             // 全屏桌宠舞台：先写入无焦点/穿透/工具窗扩展样式，再启动 30Hz 光标命中租约线程
             desktop::pet_stage::init_window(&handle);
             desktop::pet_stage::spawn_monitor(handle.clone());
-            // 主面板贴屏幕右侧偏上（不遮挡豆包对话输入区）
-            let _ = desktop::windows::set_mode(&handle, "panel");
+            // 主面板贴屏幕右侧偏上（不遮挡豆包对话输入区）；开启「随豆包工作启动」且豆包工作尚未运行时先留在托盘待命
+            if !follow_doubao_start || desktop::windows::doubao_work_running() {
+                let _ = desktop::windows::set_mode(&handle, "panel");
+            }
             // 后台线程：runtime 命令、监听脏标记、定时刷新快照并 emit dounai://snapshot
             desktop::spawn_background(handle.clone());
             Ok(())
         })
         .on_window_event(|window, event| {
-            // 调整窗口大小时同步更新圆角区域；并记忆面板 / 看板宽高与最大化状态
+            // 调整窗口大小时同步圆角区域（最大化时清除 20px 圆角裁切以免四角透出桌面）；并记忆面板 / 看板宽高与最大化状态
             if let tauri::WindowEvent::Resized(_) = event {
                 #[cfg(target_os = "windows")]
-                if let Some(radius) = desktop::vibrancy::corner_radius(window.label()) {
-                    if let (Ok(h), Ok(sz), Ok(sf)) = (window.hwnd(), window.outer_size(), window.scale_factor()) {
-                        desktop::vibrancy::clip_window_region(h.0, sz.width, sz.height, radius, sf);
+                {
+                    if window.is_maximized().unwrap_or(false) {
+                        if let Ok(h) = window.hwnd() {
+                            desktop::vibrancy::clear_window_region(h.0);
+                        }
+                    } else if let Some(radius) = desktop::vibrancy::corner_radius(window.label()) {
+                        if let (Ok(h), Ok(sz), Ok(sf)) = (window.hwnd(), window.outer_size(), window.scale_factor()) {
+                            desktop::vibrancy::clip_window_region(h.0, sz.width, sz.height, radius, sf);
+                        }
                     }
                 }
                 if let Some(w) = window.app_handle().get_webview_window(window.label()) {
                     desktop::geometry::on_resized(&w);
                 }
             }
-            if let tauri::WindowEvent::Moved(_) = event {
+            // 缩放比例变化（跨显示器拖动 / 系统缩放修改）：重新按新 DPI 生成圆角区域
+            if let tauri::WindowEvent::ScaleFactorChanged { .. } = event {
                 #[cfg(target_os = "windows")]
                 if let Some(radius) = desktop::vibrancy::corner_radius(window.label()) {
                     if let (Ok(h), Ok(sz), Ok(sf)) = (window.hwnd(), window.outer_size(), window.scale_factor()) {
                         desktop::vibrancy::clip_window_region(h.0, sz.width, sz.height, radius, sf);
                     }
                 }
+            }
+            // 纯移动不改变尺寸：不再重复重建 GDI region / SetWindowRgn 触发整窗重绘，只记录位置
+            if let tauri::WindowEvent::Moved(_) = event {
                 if let Some(w) = window.app_handle().get_webview_window(window.label()) {
                     desktop::geometry::on_moved(&w);
                 }

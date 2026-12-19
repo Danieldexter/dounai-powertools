@@ -121,6 +121,20 @@ def main():
     print(f"exported {len(names)} parts -> {PARTS_DIR}")
     print(f"sheet -> {os.path.join(OUT_DIR, 'sheet_parts.png')} ({W}x{H})")
 
+    # ---------- 头像裁剪图（供 PetAvatar 等轻量头像位复用，替代内联整张 178KB 骨架 SVG） ----------
+    src_head = os.path.join(OUT_DIR, "source", "idle.png")
+    if os.path.exists(src_head):
+        avatar_dir = os.path.join(OUT_DIR, "source")
+        os.makedirs(avatar_dir, exist_ok=True)
+        im0 = Image.open(src_head).convert("RGBA")
+        # 以脸部中心 (250,190) 裁 300×300 方形（含头顶发丝与下巴），再缩到 128×128
+        cx, cy, half = 250, 190, 150
+        box = (max(0, cx - half), max(0, cy - half), min(im0.width, cx + half), min(im0.height, cy + half))
+        av = im0.crop(box).resize((128, 128), Image.LANCZOS)
+        av_path = os.path.join(avatar_dir, "head_avatar.webp")
+        av.save(av_path, format="WEBP", quality=88, method=6)
+        print(f"avatar -> {av_path} ({os.path.getsize(av_path) / 1024:.1f} KB)")
+
 
 if __name__ == "__main__":
     main()

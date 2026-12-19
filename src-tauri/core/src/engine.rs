@@ -59,6 +59,17 @@ struct CatalogMemo {
 const NEW_CHAT_NAMES: [&str; 4] = ["新对话", "新会话", "豆包工作", ""];
 const CTX_CACHE_TTL: f64 = 7200.0;
 
+/// (session_id, agent_id) → 该 Agent 在各模型上的聚合行
+type AgentModelMap = HashMap<(String, String), Vec<(String, AggRow)>>;
+
+/// 时间窗内按真实模型计费后的汇总
+#[derive(Clone, Debug, Default)]
+struct SinceCost {
+    cost: f64,
+    saved: f64,
+    agg: AggRow,
+}
+
 pub struct CoreEngine {
     pub paths: AppPaths,
     pub settings: UserSettings,
@@ -125,13 +136,18 @@ impl CoreEngine {
     pub fn refresh(&mut self, opts: RefreshOpts) -> SnapshotPayload {
         let now = opts.now.unwrap_or_else(now_ts);
         let fp = self.compute_fingerprint();
+        // 每次刷新都重新解析当前模型：修改「当前模型覆盖」/ 官方模型 / 偏好后立即生效，无需等文件变化触发重扫
+        self.model = self.resolve_model();
         let changed = opts.force || self.snapshot.is_none() || fp != self.fingerprint;
+        // 「跟随豆包工作窗口」关闭时忽略窗口标题，始终回退最近活跃会话
+        let follow_title = if self.settings.follow_doubao { opts.chat_title.clone() } else { None };
+        let chat_title = follow_title.as_deref();
         if changed {
             self.fingerprint = fp;
-            self.scan_all(now, opts.chat_title.as_deref());
+            self.scan_all(now, chat_title);
         }
         self.record_samples(now);
-        let snap = self.build_snapshot(now, opts.chat_title.as_deref());
+        let snap = self.build_snapshot(now, chat_title);
         self.snapshot = Some(snap.clone());
         snap
     }
@@ -268,6 +284,11 @@ impl CoreEngine {
         self.agents = infos;
 
         // 4.5) 桌宠意图：只接受主 Agent（同会话里 assistant_turns 最多者）的实时事件，同类型 1.5s 内去重
+        // 设置页关闭「意图互动」后直接丢弃事件并清空上一条，桌宠不再响应夸奖/吐槽
+        if !self.settings.pet_intent_enabled {
+            intent_candidates.clear();
+            self.last_intent = None;
+        }
         if !intent_candidates.is_empty() {
             let mut latest: Option<PetIntentEvent> = None;
             for (sid, aid, ev) in intent_candidates {
@@ -407,18 +428,25 @@ impl CoreEngine {
         BillingCtx { pricing: &self.pricing, settings: &self.settings, catalog: &self.catalog.catalog, model }
     }
 
-    fn agg_map(&self) -> HashMap<(String, String), AggRow> {
-        let mut map = HashMap::new();
-        for r in self.store.agg_all() {
-            map.insert((r.session_id.clone(), r.agent.clone()), r);
+    /// (session_id, agent_id) → 按真实行模型拆分的聚合列表（同一 Agent 可能混用多个模型）
+    fn agent_model_map(&self) -> AgentModelMap {
+        let mut map: AgentModelMap = HashMap::new();
+        for (session, agent, model, agg) in self.store.agg_all_by_session_agent_model() {
+            map.entry((session, agent)).or_default().push((model, agg));
         }
         map
     }
 
-    fn agent_cost(&self, agg: &HashMap<(String, String), AggRow>, sid: &str, aid: &str, model: Option<&str>) -> f64 {
-        let Some(row) = agg.get(&(sid.to_string(), aid.to_string())) else { return 0.0 };
-        let ctx = self.ctx(model);
-        agg_cost_cny(&ctx, row)
+    /// 一组（模型 × 聚合）行按各自真实模型分别计费后求和；空模型回退 `fallback`
+    fn rows_cost(&self, rows: &[(String, AggRow)], fallback: Option<&str>) -> f64 {
+        rows.iter().map(|(m, agg)| self.bucket_cost(m, fallback, agg)).sum()
+    }
+
+    fn agent_cost(&self, agg: &AgentModelMap, sid: &str, aid: &str, fallback: Option<&str>) -> f64 {
+        match agg.get(&(sid.to_string(), aid.to_string())) {
+            Some(rows) => self.rows_cost(rows, fallback),
+            None => 0.0,
+        }
     }
 
     /// 聚合桶计费：优先用该行记录里的真实模型名（同一日期/会话里可能混用多个模型），
@@ -427,6 +455,19 @@ impl CoreEngine {
         let m = if row_model.trim().is_empty() { fallback } else { Some(row_model) };
         let ctx = self.ctx(m);
         agg_cost_cny(&ctx, agg)
+    }
+
+    /// 时间窗内按真实行模型汇总花费 / 省费 / 合并后的 token 计数。
+    fn since_cost_by_model(&self, since: f64, fallback: Option<&str>) -> SinceCost {
+        let mut out = SinceCost::default();
+        for (m, agg) in self.store.agg_since_by_model(since) {
+            let mref = if m.trim().is_empty() { fallback } else { Some(m.as_str()) };
+            let ctx = self.ctx(mref);
+            out.cost += agg_cost_cny(&ctx, &agg);
+            out.saved += agg_saved_cny(&ctx, &agg);
+            out.agg.merge_from(&agg);
+        }
+        out
     }
 
     fn skill_name_of_skill_file(name: &str) -> Option<String> {
@@ -511,7 +552,8 @@ impl CoreEngine {
                 }
                 seen_here.push(key.clone());
                 let e = map.entry(key).or_insert_with(|| (skill.clone(), 0, 0, 0.0, a.last_active.clone(), f.name.clone()));
-                e.1 += f.est_tokens;
+                // 单份 Skill 文件的真实体积（取最大值），不跨会话/Agent 累加，避免「每轮可省」虚高 N 倍
+                e.1 = e.1.max(f.est_tokens);
                 e.2 += 1;
                 if a.last_active_ts >= e.3 {
                     e.3 = a.last_active_ts;
@@ -537,7 +579,7 @@ impl CoreEngine {
         rows
     }
 
-    fn compute_projects(&self, since_ts: f64, agg: &HashMap<(String, String), AggRow>, fallback: Option<&str>) -> Vec<ProjectHealthRow> {
+    fn compute_projects(&self, since_ts: f64, agg: &AgentModelMap, fallback: Option<&str>) -> Vec<ProjectHealthRow> {
         #[derive(Default)]
         struct Acc {
             calls: i64,
@@ -738,7 +780,7 @@ impl CoreEngine {
             })
             .collect();
 
-        let agg_map = self.agg_map();
+        let agg_map = self.agent_model_map();
         let multiplier = self.ctx(model.as_deref()).multiplier();
 
         // 反向标题表 cid → title
@@ -769,7 +811,22 @@ impl CoreEngine {
             let billed_input: i64 = list.iter().map(|a| a.billed_input_tokens).sum();
             let last_active_ts = list.iter().map(|a| a.last_active_ts).fold(0.0f64, f64::max);
             let running = list.iter().any(|a| status_of(a.last_active_ts, now) == "running");
-            let cost_cny = self.agent_cost(&agg_map, sid, &main.agent, model.as_deref());
+            // 会话花费 = 会话下全部 Agent（含子智能体）× 各自真实行模型的费用之和
+            let cost_cny: f64 = list.iter().map(|a| self.agent_cost(&agg_map, sid, &a.agent, model.as_deref())).sum();
+            // 会话级工具统计：合并该会话全部 Agent（含子智能体），按 result_tokens 降序保留前 12
+            let mut tool_agg: BTreeMap<String, ToolStat> = BTreeMap::new();
+            for a in list.iter() {
+                for st in &a.tool_stats {
+                    let e = tool_agg.entry(st.name.clone()).or_insert_with(|| ToolStat { name: st.name.clone(), ..Default::default() });
+                    e.calls += st.calls;
+                    e.arg_tokens += st.arg_tokens;
+                    e.result_tokens += st.result_tokens;
+                    e.errors += st.errors;
+                }
+            }
+            let mut tool_stats: Vec<ToolStat> = tool_agg.into_values().collect();
+            tool_stats.sort_by(|a, b| b.result_tokens.cmp(&a.result_tokens).then(b.calls.cmp(&a.calls)));
+            tool_stats.truncate(12);
             sessions.push(SessionSummary {
                 session: sid.clone(),
                 agent: main.agent.clone(),
@@ -786,6 +843,7 @@ impl CoreEngine {
                 agent_count: list.len() as i64,
                 running,
                 active: false,
+                tool_stats,
             });
         }
         sessions.sort_by(|a, b| b.last_active_ts.partial_cmp(&a.last_active_ts).unwrap_or(std::cmp::Ordering::Equal));
@@ -858,9 +916,13 @@ impl CoreEngine {
         if let Some(sid) = &target_sid {
             if let Some(info) = Self::main_agent_of(&self.agents, sid).cloned() {
                 target_agent_id = Some(info.agent.clone());
-                let sess_agg = agg_map.get(&(sid.clone(), info.agent.clone())).cloned().unwrap_or_default();
+                let sess_rows = agg_map.get(&(sid.clone(), info.agent.clone())).cloned().unwrap_or_default();
+                let session_cost = self.rows_cost(&sess_rows, model.as_deref());
+                let mut sess_agg = AggRow::default();
+                for (_, row) in &sess_rows {
+                    sess_agg.merge_from(row);
+                }
                 let ctx_borrow = self.ctx(model.as_deref());
-                let session_cost = agg_cost_cny(&ctx_borrow, &sess_agg);
                 let session_cache_hit = agg_cache_hit_pct(&ctx_borrow, &sess_agg);
 
                 let latest_sid = sessions.first().map(|s| s.session.clone());
@@ -919,7 +981,10 @@ impl CoreEngine {
                 let db_turns = self.store.turns_for(sid, &info.agent, 120);
                 for t in db_turns {
                     let cache_arg = if t.cache_explicit { Some(t.cache_in_tok) } else { None };
-                    let b = bill_turn(&ctx_borrow, t.in_tok, t.out_tok, cache_arg);
+                    // 逐轮计费：优先用该轮记录的真实模型，空模型才回退当前全局模型
+                    let row_model = t.model.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                    let ctx_turn = self.ctx(row_model.or(model.as_deref()));
+                    let b = bill_turn(&ctx_turn, t.in_tok, t.out_tok, cache_arg);
                     let (cost, saved, mult, in_p, cache_p, out_p, est, cache_tok, cache_hit) = match &b {
                         Some(b) => (
                             b.cost_cny, b.saved_cny, b.multiplier, b.input_price, b.cache_price, b.output_price, b.estimated_cache, b.cache_in as i64, b.cache_hit_pct,
@@ -941,7 +1006,7 @@ impl CoreEngine {
                         cost_cny: cost,
                         saved_cny: saved,
                         estimated_cache: est,
-                        model: t.model.clone().or_else(|| model.clone()),
+                        model: row_model.map(|s| s.to_string()).or_else(|| model.clone()),
                         multiplier: mult,
                         input_price: in_p,
                         cache_price: cache_p,
@@ -1012,24 +1077,31 @@ impl CoreEngine {
         };
 
         let mut top_sessions = self.store.top_sessions(8);
+        // 花费 = 该会话下全部 Agent × 真实行模型费用之和（与 SessionSummary.cost_cny 同口径）
+        let session_cost_of = |sid: &str| -> f64 {
+            self.agents
+                .iter()
+                .filter(|a| a.session == sid)
+                .map(|a| self.agent_cost(&agg_map, &a.session, &a.agent, model.as_deref()))
+                .sum()
+        };
         for ts in top_sessions.iter_mut() {
             ts.title = rev_titles.get(&ts.session).cloned();
-            ts.cost_cny = self.agent_cost(&agg_map, &ts.session, Self::main_agent_of(&self.agents, &ts.session).map(|a| a.agent.as_str()).unwrap_or(""), model.as_deref());
+            ts.cost_cny = session_cost_of(&ts.session);
         }
         let windows = {
             let mut m: BTreeMap<String, WindowInfo> = BTreeMap::new();
             for (k, since) in [("h5", now - 5.0 * 3600.0), ("d7", now - 7.0 * 86400.0), ("week", local_week_start(now))] {
-                let agg = self.store.agg_since(since);
-                let ctx_borrow = self.ctx(model.as_deref());
+                let w = self.since_cost_by_model(since, model.as_deref());
                 m.insert(
                     k.to_string(),
                     WindowInfo {
                         since,
                         since_label: fmt_local_short(since),
-                        in_tok: agg.in_tok,
-                        out_tok: agg.out_tok,
-                        turns: agg.turns,
-                        cost_cny: agg_cost_cny(&ctx_borrow, &agg),
+                        in_tok: w.agg.in_tok,
+                        out_tok: w.agg.out_tok,
+                        turns: w.agg.turns,
+                        cost_cny: w.cost,
                     },
                 );
             }
@@ -1105,30 +1177,27 @@ impl CoreEngine {
             }
         }
 
-        // ---- 成本汇总 ----
-        let today_agg = self.store.agg_since(local_midnight(now));
-        let week_agg = self.store.agg_since(local_week_start(now));
-        let month_agg = self.store.agg_since(local_month_start(now));
-        let h5_agg = self.store.agg_since(now - 5.0 * 3600.0);
-        let (today_cny, today_saved, today_cache_hit, week_cny, month_cny, h5_cny) = {
-            let ctx_borrow = self.ctx(model.as_deref());
-            (
-                agg_cost_cny(&ctx_borrow, &today_agg),
-                agg_saved_cny(&ctx_borrow, &today_agg),
-                agg_cache_hit_pct(&ctx_borrow, &today_agg),
-                agg_cost_cny(&ctx_borrow, &week_agg),
-                agg_cost_cny(&ctx_borrow, &month_agg),
-                agg_cost_cny(&ctx_borrow, &h5_agg),
-            )
-        };
+        // ---- 成本汇总（按真实行模型分别计费，切当前模型不再改写历史日期/本月总额）----
+        let today_agg = self.since_cost_by_model(local_midnight(now), model.as_deref());
+        let week_agg = self.since_cost_by_model(local_week_start(now), model.as_deref());
+        let month_agg = self.since_cost_by_model(local_month_start(now), model.as_deref());
+        let h5_agg = self.since_cost_by_model(now - 5.0 * 3600.0, model.as_deref());
+        let (today_cny, today_saved, today_cache_hit, week_cny, month_cny, h5_cny) = (
+            today_agg.cost,
+            today_agg.saved,
+            agg_cache_hit_pct(&self.ctx(model.as_deref()), &today_agg.agg),
+            week_agg.cost,
+            month_agg.cost,
+            h5_agg.cost,
+        );
         let daily_budget = self.settings.daily_budget;
         let budget_pct = if daily_budget > 0.0 { Some((today_cny / daily_budget * 100.0 * 10.0).round() / 10.0) } else { None };
         let remaining_cny = if daily_budget > 0.0 { (daily_budget - today_cny).max(0.0) } else { 0.0 };
         let cost = CostSummary {
             today_cny,
-            today_turns: today_agg.turns,
-            today_in: today_agg.in_tok,
-            today_out: today_agg.out_tok,
+            today_turns: today_agg.agg.turns,
+            today_in: today_agg.agg.in_tok,
+            today_out: today_agg.agg.out_tok,
             today_saved_cny: today_saved,
             week_cny,
             month_cny,
@@ -1153,7 +1222,15 @@ impl CoreEngine {
             if is_target_session || recently_active {
                 let status = status_of(a.last_active_ts, now).to_string();
                 let arow = agg_map.get(&(a.session.clone(), a.agent.clone()));
-                let a_cache = arow.map(|row| agg_cache_hit_pct(&ctx_agents, row)).unwrap_or(None);
+                let a_cache = arow
+                    .map(|rows| {
+                        let mut merged = AggRow::default();
+                        for (_, r) in rows {
+                            merged.merge_from(r);
+                        }
+                        agg_cache_hit_pct(&ctx_agents, &merged)
+                    })
+                    .unwrap_or(None);
                 active_agents.push(AgentSummary {
                     session_id: a.session.clone(),
                     agent_id: a.agent.clone(),
@@ -1196,7 +1273,7 @@ impl CoreEngine {
         };
 
         // ---- 20 模型比价（今日）----
-        let compare = compare::simulate_model_costs(&self.ctx(model.as_deref()), today_agg.in_tok, today_agg.out_tok);
+        let compare = compare::simulate_model_costs(&self.ctx(model.as_deref()), today_agg.agg.in_tok, today_agg.agg.out_tok);
 
         // ---- P3：近 30 天工具健康 / 僵尸 Skill / 项目维度聚合 ----
         let since30 = now - 30.0 * 86400.0;
@@ -1258,7 +1335,7 @@ impl CoreEngine {
 
     pub fn get_subagents(&self, session_id: &str) -> Vec<AgentSummary> {
         let now = now_ts();
-        let agg = self.agg_map();
+        let agg = self.agent_model_map();
         let model = self.model.clone();
         let main = Self::main_agent_of(&self.agents, session_id).map(|a| a.agent.clone());
         let active_sid = self.snapshot.as_ref().and_then(|s| s.active.session.clone());
@@ -1288,7 +1365,7 @@ impl CoreEngine {
             None => main,
         }?;
         let mut info = target.clone();
-        let agg = self.agg_map();
+        let agg = self.agent_model_map();
         let model = info.model.clone().or_else(|| self.model.clone());
         info.cost_cny = self.agent_cost(&agg, &info.session, &info.agent, model.as_deref());
         if info.model.is_none() {
@@ -1342,6 +1419,31 @@ impl CoreEngine {
         compare::simulate_model_costs(&ctx, agg.in_tok, agg.out_tok)
     }
 
+    /// 「按对话 / 按项目」换模型比价：用该范围自身的真实 token 量 × 基准价 × 各模型倍率试算，
+    /// 不再拿「今日全局模型」的花费做分母 —— 历史模型与今天不同时也不会整体偏移。
+    pub fn simulate_model_costs_scoped(&self, session_id: Option<&str>, project: Option<&str>) -> Vec<ModelCostComparison> {
+        let now = now_ts();
+        let (in_tok, out_tok) = if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+            self.store.tokens_for_sessions(&[sid.to_string()])
+        } else if let Some(proj) = project.map(str::trim).filter(|p| !p.is_empty()) {
+            let ids: Vec<String> = self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.project_ledger.iter().find(|p| p.project == proj))
+                .map(|p| p.sessions.iter().map(|s| s.session.clone()).collect())
+                .unwrap_or_default();
+            self.store.tokens_for_sessions(&ids)
+        } else {
+            let agg = self.store.agg_since(local_midnight(now));
+            (agg.in_tok, agg.out_tok)
+        };
+        if in_tok <= 0 && out_tok <= 0 {
+            return Vec::new();
+        }
+        let ctx = self.ctx(self.model.as_deref());
+        compare::simulate_model_costs(&ctx, in_tok, out_tok)
+    }
+
     pub fn export_session_markdown(&mut self, session_id: &str, opts: &MdExportOptions) -> ExportResult {
         let now = now_ts();
         let Some(info) = Self::main_agent_of(&self.agents, session_id).cloned() else {
@@ -1358,12 +1460,23 @@ impl CoreEngine {
             return ExportResult { ok: false, summary: "trajectory.jsonl 不存在".into(), ..Default::default() };
         }
         let text = markdown::read_traj_text(traj_path);
-        let agg_map = self.agg_map();
-        let row = agg_map.get(&(session_id.to_string(), target.agent.clone())).cloned().unwrap_or_default();
+        let agg_map = self.agent_model_map();
+        let row_list = agg_map.get(&(session_id.to_string(), target.agent.clone())).cloned().unwrap_or_default();
         let model = self.model.clone();
         let ctx = self.ctx(model.as_deref());
-        let cost = agg_cost_cny(&ctx, &row);
-        let saved = agg_saved_cny(&ctx, &row);
+        // 该 Agent 各真实行模型的费用 / 省费 / token 合并（与快照口径一致）
+        let cost = self.rows_cost(&row_list, model.as_deref());
+        let saved: f64 = row_list
+            .iter()
+            .map(|(m, agg)| {
+                let mref = if m.trim().is_empty() { model.as_deref() } else { Some(m.as_str()) };
+                agg_saved_cny(&self.ctx(mref), agg)
+            })
+            .sum();
+        let mut row = AggRow::default();
+        for (_, r) in &row_list {
+            row.merge_from(r);
+        }
         let compacts = self.store.count_events(session_id, "compact_drop");
         let title = self
             .snapshot
@@ -1817,6 +1930,100 @@ pub mod tests {
         assert_eq!(alpha.top_tool_calls, 3);
         // 不应出现把 s1 归到 Beta（s1 只是顺手改了一次 Beta）
         assert!(!rows.iter().any(|r| r.project == "E:\\Work\\Beta"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// P0 回归：同一会话混用多个模型 + 子智能体时，日期/本月/会话/项目/逐轮全部按「真实行模型」计费；
+    /// 切换当前模型不会改写历史总额；会话花费包含子智能体；按对话比价独立于今日模型。
+    #[test]
+    fn cross_model_billing_is_stable_and_includes_subagents() {
+        let (paths, root) = make_fixture("xmodel");
+        let mut eng = CoreEngine::open(paths.clone()).unwrap();
+        let now = now_ts();
+        eng.refresh(RefreshOpts { force: true, now: Some(now), chat_title: None });
+        // 改写历史：s1 主 Agent 与子智能体用高倍率「豆包 2.1 Pro」；s2 用低倍率「DeepSeek V4.1 Flash」
+        eng.store
+            .conn
+            .execute(
+                "UPDATE turns_v2 SET model='豆包 2.1 Pro', in_tok=1000000, out_tok=0, cache_explicit=0, cache_in_tok=0 WHERE session_id='s1' AND agent='main'",
+                [],
+            )
+            .unwrap();
+        eng.store
+            .conn
+            .execute(
+                "UPDATE turns_v2 SET model='豆包 2.1 Pro', in_tok=200000, out_tok=0, cache_explicit=0, cache_in_tok=0 WHERE session_id='s1' AND agent='sub1'",
+                [],
+            )
+            .unwrap();
+        eng.store
+            .conn
+            .execute(
+                "UPDATE turns_v2 SET model='DeepSeek V4.1 Flash', in_tok=1000000, out_tok=0, cache_explicit=0, cache_in_tok=0 WHERE session_id='s2'",
+                [],
+            )
+            .unwrap();
+        let count = |sid: &str, agent: &str| -> i64 {
+            eng.store
+                .conn
+                .query_row("SELECT COUNT(*) FROM turns_v2 WHERE session_id=?1 AND agent=?2", rusqlite::params![sid, agent], |r| r.get(0))
+                .unwrap()
+        };
+        let (main_n, sub_n, s2_n) = (count("s1", "main"), count("s1", "sub1"), count("s2", "a2"));
+        assert!(main_n >= 1 && sub_n >= 1 && s2_n >= 1);
+
+        // 单轮理论成本（无显式缓存 → 走 estimate_cache_hit 估算口径，与聚合桶 agg_cost_cny 一致）
+        let pro_ctx = eng.pricing_ctx(Some("豆包 2.1 Pro"));
+        let per_main = bill_turn(&pro_ctx, 1_000_000, 0, None).unwrap().cost_cny;
+        let per_sub = bill_turn(&pro_ctx, 200_000, 0, None).unwrap().cost_cny;
+        let flash_ctx = eng.pricing_ctx(Some("DeepSeek V4.1 Flash"));
+        let per_flash = bill_turn(&flash_ctx, 1_000_000, 0, None).unwrap().cost_cny;
+        assert!(per_main > per_flash * 10.0, "Pro 单轮应显著贵于 Flash: {per_main} vs {per_flash}");
+        let expected_s1 = main_n as f64 * per_main + sub_n as f64 * per_sub;
+        let expected_s2 = s2_n as f64 * per_flash;
+
+        // 固定 s1 为当前会话；不改文件 → 不重扫，只重建快照
+        eng.save_settings(&serde_json::json!({ "pinned_session": "s1" })).unwrap();
+        let snap_a = eng.refresh(RefreshOpts { force: false, now: Some(now + 5.0), chat_title: None });
+        let s1 = snap_a.sessions.iter().find(|s| s.session == "s1").unwrap();
+        let s2 = snap_a.sessions.iter().find(|s| s.session == "s2").unwrap();
+        assert!((s1.cost_cny - expected_s1).abs() < 1e-6, "s1 花费应含子智能体: got={} expected={}", s1.cost_cny, expected_s1);
+        assert!((s2.cost_cny - expected_s2).abs() < 1e-6, "s2 按 Flash 计费: got={} expected={}", s2.cost_cny, expected_s2);
+        // s1 的子智能体应单独计费且 > 0
+        let subs = eng.get_subagents("s1");
+        let sub = subs.iter().find(|a| a.agent_id == "sub1").unwrap();
+        assert!((sub.cost_cny - sub_n as f64 * per_sub).abs() < 1e-6);
+        let main_a = subs.iter().find(|a| a.is_main).unwrap();
+        assert!((main_a.cost_cny - main_n as f64 * per_main).abs() < 1e-6);
+        // top_sessions 口径与 SessionSummary 一致
+        let ts1 = snap_a.trend.top_sessions.iter().find(|t| t.session == "s1").unwrap();
+        assert!((ts1.cost_cny - s1.cost_cny).abs() < 1e-9);
+        // 今日 / 本月总计 = 两个会话各自真实模型费用之和
+        let total = expected_s1 + expected_s2;
+        assert!((snap_a.cost.month_cny - total).abs() < 1e-6, "month={} expected={}", snap_a.cost.month_cny, total);
+        assert!((snap_a.cost.today_cny - total).abs() < 1e-6, "today={} expected={}", snap_a.cost.today_cny, total);
+        // 逐轮 bill_turn：优先使用该轮记录的模型
+        let t_pro = snap_a.turns.iter().find(|t| t.model.as_deref() == Some("豆包 2.1 Pro")).expect("s1 应有 Pro 轮次");
+        assert!((t_pro.cost_cny - per_main).abs() < 1e-6, "turn={} expected={}", t_pro.cost_cny, per_main);
+
+        // 切换当前模型到高倍率 Pro：历史本月 / 今日 / 窗口总额不应跳变
+        eng.save_settings(&serde_json::json!({ "model_override": "豆包 2.1 Pro" })).unwrap();
+        let snap_b = eng.refresh(RefreshOpts { force: false, now: Some(now + 6.0), chat_title: None });
+        assert_eq!(snap_b.model.as_deref(), Some("豆包 2.1 Pro"));
+        assert!((snap_b.cost.month_cny - snap_a.cost.month_cny).abs() < 1e-9, "切模型后本月总额跳变: {} -> {}", snap_a.cost.month_cny, snap_b.cost.month_cny);
+        assert!((snap_b.cost.today_cny - snap_a.cost.today_cny).abs() < 1e-9);
+        assert!((snap_b.trend.windows["week"].cost_cny - snap_a.trend.windows["week"].cost_cny).abs() < 1e-9);
+        assert!((snap_b.trend.windows["d7"].cost_cny - snap_a.trend.windows["d7"].cost_cny).abs() < 1e-9);
+
+        // 按对话比价：用 s1 自身 token 量试算 → Pro / Flash = 0.65 / 0.01 = 65 倍，与今日模型无关
+        let cmp = eng.simulate_model_costs_scoped(Some("s1"), None);
+        assert_eq!(cmp.len(), 3);
+        let c_pro = cmp.iter().find(|c| c.name == "豆包 2.1 Pro").unwrap();
+        let c_flash = cmp.iter().find(|c| c.name == "DeepSeek V4.1 Flash").unwrap();
+        // round4 舍入后比值约 64.85~65，容差 0.5 足够区分「65 倍」与「按今日 0.01x 当分母」的错误口径
+        assert!((c_pro.cost_cny / c_flash.cost_cny - 65.0).abs() < 0.5, "pro={} flash={}", c_pro.cost_cny, c_flash.cost_cny);
+        // 空范围 → 空结果（前端显示「暂无可试算数据」而不是 20 个 ¥0.00）
+        assert!(eng.simulate_model_costs_scoped(Some("no-such-session"), None).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

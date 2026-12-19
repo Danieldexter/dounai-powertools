@@ -80,8 +80,9 @@ _BROW_L_UP = [(171, 177), (178, 171), (188, 167.5), (199, 166), (210, 166.5),
               (221, 169), (230, 173), (235, 177)]
 _BROW_L_DN = [(235, 181), (228, 179.5), (217, 177.5), (205, 176.5), (194, 176.5),
               (185, 178), (176, 181), (172, 183)]
-_BROW_R_UP = [(272, 167), (285, 164.5), (300, 164.5), (312, 166.5), (325, 171),
-              (338, 176), (347, 180)]
+# 右眉上缘整体上扩 3.5px：原带宽左上角偏窄，导致 brow_r 切件缺口、head_base 残留深色眉边（focus/work/skid 下移旋转时露重影）
+_BROW_R_UP = [(272, 163.5), (285, 161), (300, 161), (312, 163), (325, 167.5),
+              (338, 172.5), (347, 177)]
 _BROW_R_DN = [(347, 182), (334, 180), (322, 176), (310, 172), (298, 171),
               (285, 171.5), (274, 175), (271, 179)]
 BROW_L_BAND = smooth_poly(_BROW_L_UP + _BROW_L_DN[::-1], 1)
@@ -250,8 +251,11 @@ def build_parts():
         return t * t * (3.0 - 2.0 * t)
 
     # 躯干 / 腿：直接取 armless 原像素（与 idle.png 同坐标对齐），腿顶藏进躯干里
+    n_mx = n_rgb.max(axis=2)
     torso_m = (yy >= TORSO_TOP) & (yy <= 441) & (n_al > 0.0)
     torso_m &= (yy >= 314) | ((xx >= 205) & (xx <= 320))
+    # 顶部 yy<316 剔除暗色发梢残留（armless 两侧的发梢阴影三角），否则歪头时两块深色角僵在肩头不动
+    torso_m &= (yy >= 316) | ((n_mx > 140) & (~hair_cc))
     add_part("torso", n_rgb, torso_m.astype(np.float32) * n_al)
     m_leg_l = (yy >= LEG_TOP) & (xx < 263)
     m_leg_r = (yy >= LEG_TOP) & (xx >= 263)
@@ -274,6 +278,16 @@ def build_parts():
             w_arm = sstep((xx - edge) / 3.0)
         arm_rgb = rgb * w_arm[:, :, None] + n_rgb * (1.0 - w_arm[:, :, None])
         a = outer_a * np.clip(al * 1.2, 0, 1)
+        # 肩帽：以肩关节 PIVOT_ARM 为圆心向躯干内侧补一个半径 ~14px 的羽化圆形盖片（取 armless 躯干同色像素），
+        # 手臂高举 90°+ 时圆帽随臂旋转、边缘羽化融进躯干，不再露出锋利斜切折角
+        px, py = PIVOT_ARM_L if side == "L" else PIVOT_ARM_R
+        cap_r = 14.0
+        dist = np.sqrt((xx - px) ** 2 + (yy - py) ** 2)
+        cap_a = np.clip((cap_r + 2.0 - dist) / 4.0, 0.0, 1.0)  # 内实外虚的羽化边缘（约 4px 过渡）
+        torso_px = np.clip(n_al, 0.0, 1.0)
+        cap_w = (cap_a * torso_px)[:, :, None]
+        arm_rgb = arm_rgb * (1.0 - cap_w) + n_rgb * cap_w
+        a = np.maximum(a, cap_a * torso_px)
         return arm_rgb, np.clip(a, 0, 1)
 
     for nm, side in (("arm_l", "L"), ("arm_r", "R")):
@@ -295,7 +309,11 @@ def build_parts():
     def eye_mask(roi, center):
         x0, y0, x1, y1 = roi
         roi_ok = (xx >= x0) & (xx < x1) & (yy >= y0) & (yy < y1) & (al > 0.5)
-        m = region_mask(roi_ok & (~skin))
+        # 左眼 ROI 左缘紧贴一条棕色竖刘海（x≤167；其中 x164-165 的中棕高光连 hair_cc 都不算），
+        # 不剔除会被 feat_alpha 外扩 5px 放大成整条竖发粘在眼睛上；直接全扣 hair_cc 又会把睫毛/眼球一起抠掉。
+        # 只扣最左 x≤167 的竖条 + y≤193 的刘海下沿，眼球与左睫毛尖（x≥168）完整保留。
+        hair_in_roi = hair_cc & (yy <= 193)
+        m = region_mask(roi_ok & (~skin) & (xx > 167) & (~hair_in_roi))
         m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
         ff = m.copy()
         hm = np.zeros((H + 2, W + 2), np.uint8)
@@ -327,7 +345,8 @@ def build_parts():
     brow_l_m = brow_mask(BROW_L_BAND)
     brow_r_m = brow_mask(BROW_R_BAND)
     for nm, m in (("brow_l", brow_l_m), ("brow_r", brow_r_m)):
-        add_part(nm, rgb, feat_alpha(m))
+        # 眉区补洞/切件外扩比其它五官多 2px：完整盖住底板额外扩大的眉区 inpaint 范围
+        add_part(nm, rgb, feat_alpha(m, FEAT_GROW + 2))
 
     # 嘴唇（中性嘴型）：从原图提取，保留 3D 唇彩质感
     lip_roi = (((xx - 249) / 22.5) ** 2 + ((yy - 260) / 12.0) ** 2) <= 1.0
@@ -348,6 +367,9 @@ def build_parts():
     mouth_hole = (cv2.dilate(lip_keep, np.ones((FEAT_GROW, FEAT_GROW), np.uint8)) > 0).astype(np.uint8) * 255
     feat = cv2.bitwise_or(feat, mouth_hole)
     feat_d = cv2.dilate(feat, np.ones((FEAT_GROW, FEAT_GROW), np.uint8))
+    # 眉区额外再膨胀 2px（核宽 5→9）：把右眉上缘/眉尾残留的深色眉边彻底 inpaint 干净，消除焦点态重影
+    brow_zone = cv2.bitwise_or(brow_l_m, brow_r_m)
+    feat_d = cv2.bitwise_or(feat_d, cv2.dilate(brow_zone, np.ones((FEAT_GROW + 4, FEAT_GROW + 4), np.uint8)))
     inp_h = cv2.inpaint(bgr, feat_d, 10, cv2.INPAINT_TELEA)[:, :, ::-1].astype(np.float32)
     inp_h = blur(inp_h, 1.2)
     head_rgb = np.where((feat_d > 0)[:, :, None], inp_h, rgb)
@@ -480,6 +502,15 @@ def eyes_body_svg(imgs) -> str:
       <path d="M270 211 Q302 225 337 210" fill="none" stroke="{lash}" stroke-width="3.8" stroke-linecap="round"/>
       <path d="M334 215 Q339 220 341 224" fill="none" stroke="{lash}" stroke-width="2.6" stroke-linecap="round"/>
       <path d="M318 221 Q320 226 321 230" fill="none" stroke="{lash}" stroke-width="2.4" stroke-linecap="round" opacity="0.85"/>
+    </g>
+    <g id="eyesSmile" class="eyes-smile">
+      <g clip-path="url(#petLidClosedL)">{patch_l}</g>
+      <g clip-path="url(#petLidClosedR)">{patch_r}</g>
+      <!-- 闭眼弯弧笑眼（∩ 形）：被摸头害羞 / 开心眯眼，替代原本 half 半睁的「得意坏笑」观感 -->
+      <path d="M168 221 Q194 199 224 218" fill="none" stroke="{lash}" stroke-width="4.2" stroke-linecap="round"/>
+      <path d="M168 221 Q162 218 158 213" fill="none" stroke="{lash}" stroke-width="2.6" stroke-linecap="round"/>
+      <path d="M268 218 Q302 196 337 216" fill="none" stroke="{lash}" stroke-width="4.2" stroke-linecap="round"/>
+      <path d="M337 216 Q344 212 348 207" fill="none" stroke="{lash}" stroke-width="2.6" stroke-linecap="round"/>
     </g>"""
 
 
@@ -583,12 +614,13 @@ def marks_svg() -> str:
     dots = dot_ring(331, 116, 4.8, "pet-anim-dot", 0.0) + dot_ring(351, 99, 5.9, "pet-anim-dot", 0.26) + dot_ring(373, 81, 7.0, "pet-anim-dot", 0.52)
     zzz = zshape(316, 118, 0.68, -4, 0.0) + zshape(342, 97, 0.9, 2, 0.2) + zshape(369, 73, 1.12, -3, 0.4)
     stars = star(349, 88, 1.35, 0, 0.0) + star(380, 116, 0.85, 18, 0.3) + star(326, 122, 0.5, -8, 0.5)
+    # shy「…」搬到头外侧（右缘之外），与两滴汗错落排列，不再压在右刘海上
     shy_marks = (
         sweat_drop(356, 84, 1.12, 12, 0.0)
         + sweat_drop(379, 112, 0.64, 20, 0.42)
-        + shy_dot(322, 136, 2.6, 0.0)
-        + shy_dot(334, 145, 2.1, 0.2)
-        + shy_dot(345, 153, 1.7, 0.4)
+        + shy_dot(398, 86, 2.6, 0.0)
+        + shy_dot(406, 108, 2.1, 0.2)
+        + shy_dot(399, 132, 1.7, 0.4)
     )
     return f"""
     <g id="pet-marks" class="pet-marks">
@@ -624,10 +656,12 @@ def svg_css() -> str:
     #petSvg .pet-arm-r{{transform:translate({rx}px,{ry}px) rotate(var(--arm-r,0deg)) translate(-{rx}px,-{ry}px)}}
     #petSvg .pet-head{{transform:translate(var(--head-x,0px),var(--head-y,0px)) translate({hx}px,{hy}px) rotate(var(--head-rot,0deg)) translate(-{hx}px,-{hy}px)}}
     #petSvg .pet-gaze{{transform:translate(var(--gaze-x,0px),var(--gaze-y,0px))}}
-    #petSvg .eyes-half,#petSvg .eyes-closed{{opacity:0}}
+    #petSvg .eyes-half,#petSvg .eyes-closed,#petSvg .eyes-smile{{opacity:0}}
     #petSvg[data-eyes="half"] .eyes-half{{opacity:1}}
     #petSvg[data-eyes="closed"] .eyes-open,#petSvg[data-eyes="closed"] .eyes-half{{opacity:0}}
     #petSvg[data-eyes="closed"] .eyes-closed{{opacity:1}}
+    #petSvg[data-eyes="closed"][data-mood="happy"] .eyes-closed{{opacity:0}}
+    #petSvg[data-eyes="closed"][data-mood="happy"] .eyes-smile{{opacity:1}}
     {hide_others}{{opacity:0}}
     {mood_hide_neutral}
     {mood_show}
@@ -694,6 +728,9 @@ def build_svg(parts, stops) -> str:
     <g id="pet-leg-l" class="pet-leg-l">{imgs["leg_l"]}</g>
     <g id="pet-leg-r" class="pet-leg-r">{imgs["leg_r"]}</g>
     <g id="pet-torso" class="pet-torso">{imgs["torso"]}</g>
+    <!-- 双臂排在 pet-torso 与 pet-head 之间：内收时小手仍在肚皮前，肩帽/切边自然藏在脑袋与下巴下方 -->
+    <g id="pet-arm-l" class="pet-arm-l">{imgs["arm_l"]}</g>
+    <g id="pet-arm-r" class="pet-arm-r">{imgs["arm_r"]}</g>
     <g id="pet-head" class="pet-head">
       {imgs["head_base"]}
       <g id="pet-eyes" class="pet-eyes">
@@ -717,8 +754,6 @@ def build_svg(parts, stops) -> str:
       {mouth_svg(imgs)}
       {marks_svg()}
     </g>
-    <g id="pet-arm-l" class="pet-arm-l">{imgs["arm_l"]}</g>
-    <g id="pet-arm-r" class="pet-arm-r">{imgs["arm_r"]}</g>
   </g>
 </svg>
 """

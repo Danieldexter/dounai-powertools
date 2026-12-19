@@ -27,6 +27,7 @@ export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
   const barPct = planPct !== null ? planPct : budgetPct;
   const budgetColorVar = barPct === null ? 'jade' : barPct >= 100 ? 'coral' : barPct >= 80 ? 'amber' : 'jade';
   const progressCls = budgetColorVar === 'coral' ? 'progress progress--coral' : budgetColorVar === 'amber' ? 'progress progress--amber' : 'progress progress--jade';
+  const rateText = Number.isInteger(rate) ? String(rate) : String(Number(rate.toFixed(2)));
   const cacheSavingPct = cost.today_cny + cost.today_saved_cny > 0 ? cost.today_saved_cny / (cost.today_cny + cost.today_saved_cny) : null;
   const lastActiveTps = [...speed.sparkline].reverse().find((p) => p.v > 0)?.v ?? 0;
   const tpsLive = speed.tok_s > 0;
@@ -55,7 +56,7 @@ export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
             <span className="tiny t-muted" style={{ fontWeight: 600, letterSpacing: '.02em' }}>
               今日消耗
             </span>
-            <span className="chip" style={{ height: 17, fontSize: '0.65rem' }} title={cost.priced ? '按当前模型价目估算；1 元 = 100 点' : '模型未定价，按基准价占位估算'}>
+            <span className="chip" style={{ height: 17, fontSize: '0.65rem' }} title={cost.priced ? `按各轮真实模型价目估算；1 元 = ${rateText} 点` : '模型未定价，按基准价占位估算'}>
               {cost.priced ? '估算' : '未定价'}
             </span>
           </div>

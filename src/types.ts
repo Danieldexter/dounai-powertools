@@ -62,6 +62,10 @@ export interface UserSettings {
   points_per_cny: number;
   budget_notify: boolean;
   follow_doubao: boolean;
+  /** 随豆包工作启动：检测到 DoubaoWork.exe 时自动唤出面板，未运行时托盘待命 */
+  follow_doubao_start?: boolean;
+  /** 豆包工作退出时一并退出本程序（false = 仅隐藏悬浮窗，留在托盘） */
+  follow_doubao_exit?: boolean;
   acrylic: boolean;
   pinned_session: string | null;
   billing_mode: 'auto' | 'peak' | 'custom' | 'free' | string;
@@ -73,6 +77,12 @@ export interface UserSettings {
   pet_click_through: boolean;
   pet_click_open: boolean;
   pet_muted?: boolean;
+  /** 桌宠本地意图互动开关（默认开启） */
+  pet_intent_enabled?: boolean;
+  /** 桌宠舞台模式：free 自由漫步 / perch 停靠豆包顶栏 / quiet 安静陪伴 */
+  pet_stage_mode?: 'free' | 'perch' | 'quiet' | string;
+  /** 桌宠缩放 0.4–4.0（默认 1.0） */
+  pet_scale?: number;
   always_on_top: boolean;
   /** 全局 UI 缩放百分比：90 / 100 / 115 / 130，默认 115 */
   ui_scale: number;
@@ -378,6 +388,8 @@ export interface SessionSummary {
   agent_count: number;
   running: boolean;
   active: boolean;
+  /** 该会话全部 Agent（含子智能体）合并后的工具统计（按 result_tokens 降序取前 12） */
+  tool_stats?: ToolStat[];
 }
 
 export interface ActiveSession {

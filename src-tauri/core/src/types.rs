@@ -145,6 +145,12 @@ pub struct UserSettings {
     pub points_per_cny: f64,
     pub budget_notify: bool,
     pub follow_doubao: bool,
+    /// 随豆包工作启动：检测到 DoubaoWork.exe 运行时自动拉起面板；未运行时留在托盘待命
+    #[serde(default)]
+    pub follow_doubao_start: bool,
+    /// 豆包工作退出时一并退出本程序（false = 仅隐藏悬浮窗，留在托盘等待豆包工作再次启动）
+    #[serde(default)]
+    pub follow_doubao_exit: bool,
     pub acrylic: bool,
     pub pinned_session: Option<String>,
     /// auto | peak | custom | free
@@ -160,6 +166,15 @@ pub struct UserSettings {
     pub pet_click_open: bool,
     #[serde(default)]
     pub pet_muted: bool,
+    /// 桌宠本地意图互动（夸奖 / 感谢 / 道歉 等触发桌宠表情）
+    #[serde(default = "default_true")]
+    pub pet_intent_enabled: bool,
+    /// 桌宠舞台模式：free（自由漫步）| perch（停靠豆包顶栏）| quiet（安静陪伴）
+    #[serde(default = "default_pet_stage_mode")]
+    pub pet_stage_mode: String,
+    /// 桌宠缩放倍数（0.4–4.0，默认 1.0）
+    #[serde(default = "default_pet_scale")]
+    pub pet_scale: f64,
     pub always_on_top: bool,
     /// comfortable | compact
     pub density: String,
@@ -203,6 +218,8 @@ impl Default for UserSettings {
             points_per_cny: default_points_per_cny(),
             budget_notify: true,
             follow_doubao: true,
+            follow_doubao_start: false,
+            follow_doubao_exit: false,
             acrylic: true,
             pinned_session: None,
             billing_mode: "auto".into(),
@@ -214,6 +231,9 @@ impl Default for UserSettings {
             pet_click_through: false,
             pet_click_open: true,
             pet_muted: false,
+            pet_intent_enabled: true,
+            pet_stage_mode: default_pet_stage_mode(),
+            pet_scale: default_pet_scale(),
             always_on_top: true,
             density: "comfortable".into(),
             ui_scale: default_ui_scale(),
@@ -746,6 +766,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_pet_stage_mode() -> String {
+    "free".into()
+}
+
+fn default_pet_scale() -> f64 {
+    1.0
+}
+
 // ---------------------------------------------------------------------------
 // 快照契约（`dounai://snapshot` / `get_snapshot`）
 // ---------------------------------------------------------------------------
@@ -830,6 +858,10 @@ pub struct SessionSummary {
     pub running: bool,
     #[serde(default)]
     pub active: bool,
+    /// 该会话下全部 Agent（含子智能体）合并后的工具统计（按 result_tokens 降序取前 12），
+    /// 供战报卡「今日最常工具」按当日会话汇总，不再只看当前选中的单个会话
+    #[serde(default)]
+    pub tool_stats: Vec<ToolStat>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]

@@ -1,6 +1,6 @@
 // 豆奶 60fps 行为/物理内核（纯 TS，无 React 依赖）：
 // 自主漫游（walk/run/skid/jump/sit/sleep/wake/think/work）、拖拽抛掷抛物线撞墙回弹、重摔晕眩、
-// 摸头累计位移害羞、连戳 4 次肚皮气鼓鼓、豆包工作状态联动（failed alert -> panic）、挤压弹簧与粒子。
+// 摸头累计位移害羞、连戳 4 次肚皮气鼓鼓、捧腹大笑、分身术、唱跳篮球、豆包工作状态联动（failed alert -> panic）、挤压弹簧与粒子。
 import type { PetMood } from '../lib/pet';
 import { PET_HALF_W, PET_HIT_OFFSET_Y, type PetAction } from './assets';
 import type { PetSound } from './audio';
@@ -23,7 +23,7 @@ export interface StageInput {
   perch: StagePerch | null;
 }
 
-export type ParticleKind = 'dust' | 'heart' | 'zzz' | 'star' | 'sweat' | 'note' | 'sparkle';
+export type ParticleKind = 'dust' | 'heart' | 'zzz' | 'star' | 'sweat' | 'note' | 'sparkle' | 'haha' | 'puff';
 
 export interface PetParticle {
   id: number;
@@ -63,7 +63,60 @@ export interface PetFrame {
   particles: PetParticle[];
   groundY: number;
   simTime: number;
+  /** 当前动作已持续秒数（分身术 / 捧腹大笑等分阶段动作按它编排） */
+  actT: number;
+  /** 分身术：镜像分身的相对偏移 / 透明度 / 缩放；不在分身动作时为 null */
+  clone: PetCloneFx | null;
+  /** 唱跳篮球：篮球道具的相对位置 / 显隐 / 自转角度 / 缩放；不在篮球动作时为 null */
+  ball: PetBallFx | null;
 }
+
+export interface PetCloneFx {
+  /** 相对本体脚底的偏移（CSS px，已含体型缩放） */
+  dx: number;
+  dy: number;
+  /** 0..1 显隐 */
+  alpha: number;
+  /** 相对本体尺寸的缩放 */
+  scale: number;
+}
+
+export interface PetBallFx {
+  /** 球心相对本体脚底 (x, y) 的偏移（CSS px，已含体型缩放） */
+  dx: number;
+  dy: number;
+  /** 0..1 显隐 */
+  alpha: number;
+  /** 自转角（deg），顺时针为正 */
+  spin: number;
+  /** 相对基础球径的缩放 */
+  scale: number;
+}
+
+/** 唱跳篮球总时长（秒）：接球 → 运球 → 换手 → 转球 → 抛接 → 铁山靠/抖肩 → 举球定格 */
+export const BASKETBALL_DUR = 7.0;
+/** 影分身（连点召唤）存活时长（秒）：自由跑约 3 分钟后化烟消失 */
+export const CLONE_TTL_S = 180;
+/** 同时存在的影分身数量上限 */
+export const CLONE_MAX = 3;
+/** 唱跳篮球时间轴点缀事件：与 rigPose 姿态 / audio 音效共用同一套节拍（运球球拍周期 0.56s，落地在下压 42% 处） */
+const BBALL_EVENTS: { t: number; kind: 'catch' | 'bounce' | 'spin' | 'toss' | 'shove' | 'shimmy' | 'lift' | 'note' }[] = [
+  { t: 0.62, kind: 'catch' },
+  { t: 0.62 + 0.42 * 0.56, kind: 'bounce' },
+  { t: 0.62 + 0.56 + 0.42 * 0.56, kind: 'bounce' },
+  { t: 1.74 + 0.5 * 0.62, kind: 'bounce' },
+  { t: 2.36 + 0.42 * 0.56, kind: 'bounce' },
+  { t: 3.34, kind: 'spin' },
+  { t: 3.8, kind: 'spin' },
+  { t: 4.12, kind: 'toss' },
+  { t: 4.6, kind: 'catch' },
+  { t: 5.3, kind: 'shove' },
+  { t: 5.68, kind: 'shimmy' },
+  { t: 5.86, kind: 'note' },
+  { t: 6.05, kind: 'lift' },
+  { t: 6.24, kind: 'note' },
+  { t: 6.45, kind: 'note' },
+];
 
 interface DragSample {
   t: number;
@@ -110,6 +163,8 @@ export class PetEngine {
   xMax = 1160;
   /** 角色显示缩放倍数（Ctrl+滚轮调整，默认 1）：仅影响命中点 / 活动边距 / 粒子位置，不改变物理坐标系 */
   scale = 1;
+  /** 是否允许引擎自主触发「分身术 / 唱跳篮球」等带专属道具的动作；独立影分身实例关闭，只做漫步/奔跑/小憩等日常行为 */
+  specials = true;
   patrolDir: 1 | -1 = 1;
   anchorX = 900;
   particles: PetParticle[] = [];
@@ -121,6 +176,17 @@ export class PetEngine {
   private sweatTimer = 0;
   private patDist = 0;
   private pokeTimes: number[] = [];
+  /** 当前动作开始时刻（simTime） */
+  private actStart = 0;
+  /** 分身术：分身滑向哪一侧 / 滑出距离 / 当前帧 */
+  private cloneDir: 1 | -1 = 1;
+  private cloneDist = 90;
+  private cloneFx: PetCloneFx | null = null;
+  private cloneSpawned = false;
+  private cloneMerged = false;
+  /** 唱跳篮球：篮球道具当前帧 / 已触发的时间轴事件下标 */
+  private ballFx: PetBallFx | null = null;
+  private bballCue = 0;
   private dragSamples: DragSample[] = [];
   private sounds: { kind: PetSound; pan: number; strength: number }[] = [];
   private decides = 0;
@@ -174,13 +240,16 @@ export class PetEngine {
       particles: this.particles,
       groundY: this.groundY,
       simTime: this.simTime,
+      actT: Math.max(0, this.simTime - this.actStart),
+      clone: this.action === 'clone' ? this.cloneFx : null,
+      ball: this.action === 'basketball' ? this.ballFx : null,
     };
   }
 
   setScale(value: number) {
     const k = Number(value);
     if (!Number.isFinite(k)) return;
-    this.scale = Math.max(0.4, Math.min(10, Math.round(k * 100) / 100));
+    this.scale = Math.max(0.4, Math.min(4, Math.round(k * 100) / 100));
   }
 
   hitCenter(): { x: number; y: number } {
@@ -251,6 +320,9 @@ export class PetEngine {
   private start(action: PetAction, duration: number) {
     this.action = action;
     this.until = this.simTime + duration;
+    this.actStart = this.simTime;
+    this.cloneFx = null;
+    this.ballFx = null;
     this.vx = 0;
     this.phase = 0;
     this.stepTimer = 0;
@@ -312,8 +384,10 @@ export class PetEngine {
     // 工作情绪只占一小部分时间，不能永远停在“思考/睡觉”而完全不漫步
     if (input.mood === 'alert') return this.start('panic', Infinity);
     if (input.mood === 'focus' && r < 0.24) return this.start('work', rand(3.2, 6.0));
-    if (input.mood === 'happy' && r < 0.18) {
-      this.cheer();
+    if (input.mood === 'happy' && r < 0.2) {
+      if (r < 0.09) this.cheer();
+      else if (r < 0.17) this.laugh(rand(2.8, 3.4));
+      else this.playBasketball();
       return;
     }
     if (input.mood === 'think' && r < 0.1) return this.start('think', rand(2.6, 4.2));
@@ -325,14 +399,18 @@ export class PetEngine {
     if (r < 0.86) return this.start('sit', rand(2.4, 4.0));
     if (r < 0.91) return this.startJump(true);
     if (r < 0.96) return this.start('think', rand(1.8, 2.8));
-    if (r < 0.985) return this.start('thumb', rand(1.6, 2.2));
+    if (r < 0.978) return this.start('thumb', rand(1.6, 2.2));
+    if (r < 0.99) return this.laugh(rand(2.6, 3.2));
+    if (!this.specials) return this.start('idle', rand(0.8, 1.4));
+    if (r < 0.994) return this.cloneSelf();
+    if (r < 0.998) return this.playBasketball();
     return this.start('idle', rand(0.8, 1.4));
   }
 
   /** 切到自由漫步 / 重新显示舞台时立刻起步（漫步或小跑），不用等当前坐着/发呆计时结束 */
   kickRoam() {
     if (this.dragging || this.airborne) return;
-    if (this.action === 'panic' || this.action === 'blush' || this.action === 'shy' || this.action === 'pout' || this.action === 'dizzy' || this.action === 'wake' || this.action === 'skid' || this.action === 'drag') return;
+    if (this.action === 'panic' || this.action === 'blush' || this.action === 'shy' || this.action === 'pout' || this.action === 'dizzy' || this.action === 'wake' || this.action === 'skid' || this.action === 'drag' || this.action === 'laugh' || this.action === 'clone' || this.action === 'basketball') return;
     this.roamStill = 0;
     if (Math.random() < 0.6) this.startWalk();
     else this.startRun();
@@ -362,7 +440,112 @@ export class PetEngine {
     }
   }
 
-  /** 用户消息意图触发：夸/谢/打招呼 → 欢呼点赞，被骂 → 害羞脸红，提问 → 托腮思考。
+  /** 捧腹大笑：捂肚眯眼、笑得前仰后合，连续飘出「哈」字与眼角笑泪；可打断小跳与普通待机 */
+  laugh(duration = 3.0) {
+    if (this.dragging) return;
+    if (this.action === 'panic' || this.action === 'dizzy' || this.action === 'drag') return;
+    if (this.airborne && this.action !== 'jump') return;
+    this.airborne = false;
+    this.vy = 0;
+    this.vx = 0;
+    this.y = this.groundY;
+    this.pokeTimes = [];
+    this.start('laugh', duration);
+    this.impulse(0.12);
+    this.sound('laugh');
+    const k = this.scale;
+    for (let i = 0; i < 2; i++) {
+      this.spawn('haha', this.x + rand(-52, 52) * k, this.y - rand(168, 196) * k, {
+        vx: rand(-16, 16) * k,
+        vy: rand(-58, -36) * k,
+        life: rand(0.8, 1.1),
+        size: rand(18, 23) * k,
+        color: i === 0 ? '#E8794A' : '#E2585A',
+      });
+    }
+  }
+
+  /** 分身术：双手结印蓄力 → 身侧滑出一个镜像分身同步摇摆 → 化烟收回。优先选屏幕内空间更大的一侧。 */
+  cloneSelf() {
+    if (this.dragging || this.airborne) return;
+    if (this.action === 'panic' || this.action === 'dizzy' || this.action === 'drag') return;
+    const k = this.scale;
+    const off = 112 * k;
+    const roomR = Math.max(0, this.w - 12 - this.x);
+    const roomL = Math.max(0, this.x - 12);
+    let dir: 1 | -1;
+    if (roomR >= off && roomL >= off) dir = Math.random() < 0.5 ? 1 : -1;
+    else if (roomR >= off) dir = 1;
+    else if (roomL >= off) dir = -1;
+    else dir = roomR >= roomL ? 1 : -1;
+    this.cloneDir = dir;
+    this.cloneDist = Math.max(36 * k, Math.min(off, dir > 0 ? roomR : roomL));
+    this.cloneFx = null;
+    this.cloneSpawned = false;
+    this.cloneMerged = false;
+    this.pokeTimes = [];
+    this.start('clone', 3.45);
+    this.sound('clone');
+  }
+
+  /** 召唤影分身的起手特效：在分身出现的位置炸开烟雾 + 蓝色查克拉闪光，并清掉连戳计数（避免连点召唤后误触气鼓鼓） */
+  summonFx(x: number, y: number, dir: 1 | -1) {
+    const k = this.scale;
+    this.pokeTimes = [];
+    this.impulse(0.14);
+    this.sound('cheer', 0.7);
+    this.sound('pat', 0.5);
+    for (let i = 0; i < 6; i++) {
+      this.spawn('puff', x + rand(-28, 28) * k, y - rand(16, 116) * k, {
+        vx: dir * rand(6, 54) * k + rand(-18, 18) * k,
+        vy: rand(-36, 4) * k,
+        life: rand(0.5, 0.92),
+        size: rand(24, 42) * k,
+        rot: rand(-20, 20),
+        vr: rand(-30, 30),
+      });
+    }
+    for (let i = 0; i < 4; i++) {
+      this.spawn('sparkle', x + rand(-44, 44) * k, y - rand(56, 184) * k, {
+        vx: rand(-26, 26) * k,
+        vy: rand(-64, -22) * k,
+        life: 0.62,
+        size: rand(12, 18) * k,
+        color: '#8fd8ff',
+      });
+    }
+  }
+
+  /** 影分身在时化烟消失：粒子归主引擎统一绘制，分身 DOM 随即卸载 */
+  poofAt(x: number, y: number) {
+    const k = this.scale;
+    this.sound('pat', 0.35);
+    for (let i = 0; i < 6; i++) {
+      this.spawn('puff', x + rand(-36, 36) * k, y - rand(20, 126) * k, {
+        vx: rand(-40, 40) * k,
+        vy: rand(-38, 6) * k,
+        life: rand(0.55, 0.95),
+        size: rand(26, 44) * k,
+        rot: rand(-20, 20),
+        vr: rand(-30, 30),
+      });
+    }
+    this.spawn('sparkle', x, y - 140 * k, { vx: 0, vy: -44 * k, life: 0.65, size: 18 * k, color: '#8fd8ff' });
+  }
+
+  /** 唱跳篮球（ikun 名场面致敬）：接球 → 右手运球×2 → 胯下变向 → 左手运球 → 指尖转球 → 抛起接住 → 铁山靠 + 抖肩 → 举球定格。
+   *  全程约 7s，篮球由引擎 ballFx 逐帧给出球心位置，舞台层按帧直写 DOM。 */
+  playBasketball(duration = BASKETBALL_DUR) {
+    if (this.dragging || this.airborne) return;
+    if (this.action === 'panic' || this.action === 'dizzy' || this.action === 'drag') return;
+    this.y = this.groundY;
+    this.pokeTimes = [];
+    this.bballCue = 0;
+    this.start('basketball', duration);
+    this.sound('basketball');
+  }
+
+  /** 用户消息意图触发：夸/谢/打招呼 → 欢呼点赞，大笑 → 捧腹大笑，唱跳篮球 → 篮球舞，被骂 → 害羞脸红，提问 → 托腮思考。
    *  告警惊慌 / 拖拽 / 晕眩优先级更高，不抢戏。 */
   react(kind: string) {
     if (this.dragging || this.airborne) return;
@@ -372,6 +555,12 @@ export class PetEngine {
       case 'thanks':
         this.cheer();
         this.hearts(2);
+        break;
+      case 'laugh':
+        this.laugh(3.2);
+        break;
+      case 'basketball':
+        this.playBasketball();
         break;
       case 'greet':
         this.start('thumb', 2.0);
@@ -397,7 +586,7 @@ export class PetEngine {
   poke() {
     if (this.dragging) return;
     const now = this.simTime;
-    this.pokeTimes = this.pokeTimes.filter((t) => now - t < 1.35);
+    this.pokeTimes = this.pokeTimes.filter((t) => now - t < 2.0);
     this.pokeTimes.push(now);
     if (this.pokeTimes.length >= 4) {
       this.pokeTimes = [];
@@ -443,8 +632,10 @@ export class PetEngine {
 
   dragTo(x: number, y: number) {
     if (!this.dragging) return;
-    this.x = clamp(x, -10, this.w + 10);
-    this.y = clamp(y, 56, this.h + 26);
+    const k = this.scale;
+    // 拖拽边界随角色缩放（放大后脑袋不被拖出屏幕上沿 / 侧边）
+    this.x = clamp(x, -10 * k, this.w + 10 * k);
+    this.y = clamp(y, 56 * k, this.h + 26);
     const t = performance.now() / 1000;
     this.dragSamples.push({ t, x: this.x, y: this.y });
     while (this.dragSamples.length > 2 && t - this.dragSamples[0].t > 0.16) this.dragSamples.shift();
@@ -518,6 +709,14 @@ export class PetEngine {
       this.xMax = Math.max(edge, this.w - edge);
     }
 
+    // 从「停靠豆包顶栏」切回自由形态：不瞬移落地，改为腾空自然重力下落，落地有回弹反馈
+    if (prevInput.mode === 'perch' && input.mode !== 'perch' && !this.dragging && !this.airborne) {
+      this.airborne = true;
+      this.vx *= 0.3;
+      this.vy = Math.max(0, this.vy);
+      this.sound('jump', 0.35);
+    }
+
     // 挤压弹簧阻尼回弹
     this.squashVel += (-260 * this.squash - 15 * this.squashVel) * dt;
     this.squash += this.squashVel * dt;
@@ -536,9 +735,9 @@ export class PetEngine {
       this.x += this.vx * dt;
       this.y += this.vy * dt;
       this.vy += GRAVITY * dt;
-      // 左右屏幕边缘回弹
-      const left = 24;
-      const right = this.w - 24;
+      // 左右屏幕边缘回弹（边距随角色缩放）
+      const left = 24 * k;
+      const right = this.w - 24 * k;
       if (this.x < left) {
         this.x = left;
         this.vx = Math.abs(this.vx) * 0.55;
@@ -565,7 +764,8 @@ export class PetEngine {
           this.start('dizzy', 2.5);
           this.sound('dizzy');
           this.spawnStars(4);
-        } else {
+        } else if (this.action === 'drag' || this.action === 'jump') {
+          // 只有被抛飞 / 自己起跳落地才回到待机；若空中被第 4 次连戳改写成 pout 则保留，落地后继续气鼓鼓
           this.start('idle', rand(0.7, 1.5));
           this.squash = clamp(this.squash + 0.08, -0.34, 0.34);
         }
@@ -578,7 +778,7 @@ export class PetEngine {
     this.x = clamp(this.x, this.xMin, this.xMax);
 
     // 豆包告警：抱头惊慌告警（盖过普通自主行为，但让位给摸头/气鼓鼓/晕眩等互动锁定）
-    const lock = this.action === 'blush' || this.action === 'shy' || this.action === 'pout' || this.action === 'dizzy' || this.action === 'wake' || this.action === 'skid';
+    const lock = this.action === 'blush' || this.action === 'shy' || this.action === 'pout' || this.action === 'dizzy' || this.action === 'wake' || this.action === 'skid' || this.action === 'laugh' || this.action === 'clone' || this.action === 'basketball';
     if ((input.mood === 'alert' || input.shaking) && !lock) {
       if (this.action !== 'panic') {
         this.anchorX = clamp(this.x, this.xMin, this.xMax);
@@ -607,7 +807,10 @@ export class PetEngine {
       this.action === 'wake' ||
       this.action === 'skid' ||
       this.action === 'jump' ||
-      this.action === 'drag';
+      this.action === 'drag' ||
+      this.action === 'laugh' ||
+      this.action === 'clone' ||
+      this.action === 'basketball';
     if (input.roam && input.mode === 'free' && !roamLocked) {
       if (this.action === 'walk' || this.action === 'run') {
         this.roamStill = 0;
@@ -807,6 +1010,293 @@ export class PetEngine {
         if (now >= this.until) this.start('idle', rand(0.8, 1.4));
         break;
       }
+      case 'laugh': {
+        // 捧腹大笑：肚子一抽一抽地上下抖（「哈哈哈」三连节拍），飘出「哈」字与笑泪
+        const beat = Math.sin(now * 13.2);
+        this.bob = -Math.abs(beat) * 3.8;
+        this.tilt = Math.sin(now * 6.6) * 2.6;
+        this.fxTimer -= dt;
+        if (this.fxTimer <= 0) {
+          this.fxTimer = 0.22;
+          const k = this.scale;
+          const side = Math.random() < 0.5 ? -1 : 1;
+          this.spawn('haha', this.x + side * rand(34, 62) * k, this.y - rand(166, 198) * k, {
+            vx: rand(-18, 18) * k,
+            vy: rand(-62, -36) * k,
+            life: rand(0.75, 1.05),
+            size: rand(17, 23) * k,
+            color: Math.random() < 0.5 ? '#E8794A' : '#E2585A',
+            rot: rand(-12, 12),
+            vr: rand(-14, 14),
+          });
+          if (Math.random() < 0.42) {
+            // 笑出眼泪：眼角泪滴向外飞
+            this.spawn('sweat', this.x + side * 46 * k, this.y - 158 * k, {
+              vx: side * rand(40, 78) * k,
+              vy: rand(-62, -30) * k,
+              life: 0.62,
+              size: rand(6, 9) * k,
+            });
+          }
+        }
+        if (now >= this.until) this.start('idle', rand(0.7, 1.3));
+        break;
+      }
+      case 'clone': {
+        // 分身术：0~0.55s 结印蓄力 → 0.55~1.0s 分裂滑出 → 1.0~2.8s 镜像同步摇摆 → 2.8~3.4s 滑回化烟
+        const lt = now - this.actStart;
+        const k = this.scale;
+        const splitP = clamp((lt - 0.55) / 0.42, 0, 1);
+        const mergeP = clamp((lt - 2.8) / 0.58, 0, 1);
+        const out = 1 - Math.pow(1 - splitP, 3);
+        const back = mergeP * mergeP * (3 - 2 * mergeP);
+        const pos = out * (1 - back);
+        const alphaIn = clamp(splitP * 1.5, 0, 1);
+        this.cloneFx =
+          lt < 0.5
+            ? null
+            : {
+                dx: this.cloneDir * this.cloneDist * pos,
+                dy: 0,
+                alpha: alphaIn * (1 - back) * 0.93,
+                scale: 0.84 + 0.16 * out - 0.16 * back,
+              };
+        if (lt < 0.55) {
+          // 结印蓄力：微蹲 + 高频抖动
+          this.tilt = Math.sin(lt * 52) * 1.4;
+          this.bob = 2.2 + Math.sin(lt * 40) * 0.8;
+        } else if (lt < 1.0) {
+          // 分裂瞬间：轻轻一弹 + 烟雾 + 蓝色查克拉闪光
+          const burst = Math.sin(splitP * Math.PI);
+          this.tilt = -this.cloneDir * 3.2 * burst;
+          this.bob = -5 * burst;
+          if (!this.cloneSpawned) {
+            this.cloneSpawned = true;
+            this.dust(3, 0.9, this.cloneDir * 55);
+            for (let i = 0; i < 5; i++) {
+              this.spawn('puff', this.x + this.cloneDir * rand(10, 72) * k, this.y - rand(14, 96) * k, {
+                vx: this.cloneDir * rand(16, 66) * k,
+                vy: rand(-34, 6) * k,
+                life: rand(0.5, 0.9),
+                size: rand(24, 42) * k,
+                rot: rand(-20, 20),
+                vr: rand(-30, 30),
+              });
+            }
+            for (let i = 0; i < 3; i++) {
+              this.spawn('sparkle', this.x + this.cloneDir * rand(10, 84) * k, this.y - rand(60, 180) * k, {
+                vx: this.cloneDir * rand(-10, 40) * k,
+                vy: rand(-56, -16) * k,
+                life: 0.6,
+                size: rand(12, 17) * k,
+                color: '#8fd8ff',
+              });
+            }
+            this.sound('cheer', 0.55);
+          }
+        } else if (lt < 2.8) {
+          // 双人镜像同步摇摆：本体与分身一起摇摆、轮流举手
+          const p = lt - 1.0;
+          const sw = Math.sin(p * 6.2);
+          this.bob = -Math.abs(sw) * 3.0;
+          this.tilt = sw * 2.2;
+          this.fxTimer -= dt;
+          if (this.fxTimer <= 0) {
+            this.fxTimer = 0.42;
+            for (let i = 0; i < 2; i++) {
+              const bx = this.x + (i === 0 ? 0 : this.cloneDir * this.cloneDist);
+              this.spawn('sparkle', bx + rand(-46, 46) * k, this.y - rand(120, 186) * k, {
+                vx: rand(-18, 18) * k,
+                vy: rand(-52, -24) * k,
+                life: 0.62,
+                size: rand(11, 16) * k,
+                color: i === 0 ? '#ffd27a' : '#8fd8ff',
+              });
+            }
+          }
+        } else if (lt < 3.4) {
+          // 收回：分身滑回本体，合并处化烟
+          const e = 1 - back;
+          this.tilt = this.cloneDir * 2.6 * e * Math.sin(mergeP * Math.PI);
+          this.bob = 1.6 * Math.sin(mergeP * Math.PI);
+          if (mergeP > 0.86 && !this.cloneMerged) {
+            this.cloneMerged = true;
+            const gx = this.x + this.cloneDir * this.cloneDist * pos;
+            for (let i = 0; i < 5; i++) {
+              this.spawn('puff', gx + rand(-44, 44) * k, this.y - rand(14, 120) * k, {
+                vx: rand(-46, 46) * k,
+                vy: rand(-40, 8) * k,
+                life: rand(0.5, 0.9),
+                size: rand(24, 42) * k,
+                rot: rand(-20, 20),
+                vr: rand(-30, 30),
+              });
+            }
+            this.spawn('sparkle', this.x, this.y - 150 * k, { vx: 0, vy: -40 * k, life: 0.7, size: 20 * k, color: '#ffd27a' });
+          }
+        } else {
+          this.cloneFx = null;
+        }
+        if (lt >= 3.45) {
+          this.cloneFx = null;
+          this.start('idle', rand(0.7, 1.3));
+        }
+        break;
+      }
+      case 'basketball': {
+        // 唱跳篮球：接球 → 右手运球×2 → 胯下变向 → 左手运球 → 指尖转球 → 抛起接住 → 铁山靠/抖肩 → 举球定格
+        const lt = now - this.actStart;
+        const k = this.scale;
+        const bR = 56 * k;
+        const bL = -56 * k;
+        const bHand = -68 * k;
+        const bGround = -20 * k;
+        let bx = bR;
+        let by = bHand;
+        let alpha = 1;
+        let bscale = 1;
+        // 自转：整体匀速 520°/s，转球阶段 +440°/s，空中飞行 +240°/s（分段线性保持连续）
+        const spin = lt * 520 + Math.max(0, Math.min(lt, 4.12) - 3.34) * 440 + Math.max(0, Math.min(lt, 4.6) - 4.12) * 240;
+        // 时间轴点缀事件（音效在 PetAudio 的 basketball 里按同一时间表排好）
+        while (this.bballCue < BBALL_EVENTS.length && lt >= BBALL_EVENTS[this.bballCue].t) {
+          const ev = BBALL_EVENTS[this.bballCue++].kind;
+          if (ev === 'catch') {
+            this.spawn('sparkle', this.x + bR, this.y + bHand, { vx: rand(-22, 22) * k, vy: rand(-64, -30) * k, life: 0.5, size: 14 * k, color: '#ffd27a' });
+            this.dust(1, 0.55);
+          } else if (ev === 'bounce') {
+            this.dust(1, 0.42);
+          } else if (ev === 'spin') {
+            for (let i = 0; i < 2; i++) {
+              this.spawn('sparkle', this.x - 64 * k + rand(-22, 22) * k, this.y - rand(118, 156) * k, { vx: rand(-20, 20) * k, vy: rand(-56, -22) * k, life: 0.6, size: rand(11, 15) * k, color: i === 0 ? '#ffd27a' : '#8fd8ff' });
+            }
+          } else if (ev === 'toss') {
+            this.dust(2, 0.7);
+          } else if (ev === 'shove') {
+            this.dust(1, 0.55);
+          } else if (ev === 'shimmy' || ev === 'note' || ev === 'lift') {
+            const count = ev === 'lift' ? 2 : 1;
+            for (let i = 0; i < count; i++) {
+              this.spawn('note', this.x + rand(-52, 52) * k, this.y - rand(150, 190) * k, { vx: rand(-24, 24) * k, vy: rand(-70, -40) * k, life: 1.05, size: rand(14, 20) * k, color: i === 0 ? '#e89b3c' : '#e2585a' });
+            }
+            if (ev === 'lift') {
+              this.spawn('sparkle', this.x + rand(-40, 40) * k, this.y - rand(170, 205) * k, { vx: rand(-16, 16) * k, vy: rand(-50, -24) * k, life: 0.6, size: 15 * k, color: '#ffd27a' });
+            }
+          }
+        }
+
+        if (lt < 0.62) {
+          // 接球：篮球从画面上方落到右手
+          const p = clamp(lt / 0.62, 0, 1);
+          bx = bR;
+          by = -330 * k + (330 * k + bHand) * p * p;
+          alpha = clamp(lt / 0.12, 0, 1);
+          this.bob = 0;
+          this.tilt = -1.2 * p;
+        } else if (lt < 1.74) {
+          // 右手运球两下：0.56s 一拍，前 42% 下压、后 58% 回弹
+          const f = ((lt - 0.62) / 0.56) % 1;
+          const down = f < 0.42;
+          const q = down ? f / 0.42 : (f - 0.42) / 0.58;
+          bx = bR;
+          by = down ? bHand + (bGround - bHand) * q * q : bGround + (bHand - bGround) * (1 - (1 - q) * (1 - q));
+          this.bob = 2.6 * (down ? q : 1 - q);
+          this.tilt = 2.4;
+        } else if (lt < 2.36) {
+          // 胯下变向：球从右手拍低、穿过身下弹到左手
+          const p = clamp((lt - 1.74) / 0.62, 0, 1);
+          bx = bR * Math.cos(Math.PI * p);
+          const down = p < 0.5;
+          const q = down ? p / 0.5 : (p - 0.5) / 0.5;
+          by = down ? bHand + (bGround - bHand) * q * q : bGround + (bHand - bGround) * (1 - (1 - q) * (1 - q));
+          this.bob = 3.2 * Math.sin(p * Math.PI);
+          this.tilt = 2.4 * Math.cos(Math.PI * p);
+        } else if (lt < 2.92) {
+          // 左手运球一下
+          const p = clamp((lt - 2.36) / 0.56, 0, 0.9999);
+          const down = p < 0.42;
+          const q = down ? p / 0.42 : (p - 0.42) / 0.58;
+          bx = bL;
+          by = down ? bHand + (bGround - bHand) * q * q : bGround + (bHand - bGround) * (1 - (1 - q) * (1 - q));
+          this.bob = 2.6 * (down ? q : 1 - q);
+          this.tilt = -2.4;
+        } else if (lt < 3.34) {
+          // 左手把球托起
+          const p = clamp((lt - 2.92) / 0.42, 0, 1);
+          const e = 1 - (1 - p) * (1 - p);
+          bx = bL - 8 * k * e;
+          by = bHand + (-132 * k - bHand) * e;
+          this.bob = -2 * e;
+          this.tilt = -1.8 * e;
+        } else if (lt < 4.12) {
+          // 指尖转球：球在左手上方滴溜溜转，轻微画圈找平衡
+          const p = lt - 3.34;
+          bx = -64 * k + Math.sin(p * 4.2) * 1.5 * k;
+          by = -132 * k + Math.cos(p * 4.2) * 1.2 * k;
+          this.bob = Math.sin(p * 4.2) * 0.8;
+          this.tilt = -2.2;
+        } else if (lt < 4.6) {
+          // 把球高高抛起，划弧飞向右手上方
+          const p = clamp((lt - 4.12) / 0.48, 0, 1);
+          bx = -64 * k + 120 * k * p;
+          by = -132 * k + (bHand + 132 * k) * p - 4 * 120 * k * p * (1 - p);
+          this.bob = -3 * Math.sin(p * Math.PI);
+          this.tilt = 1.2 * p;
+        } else if (lt < 4.92) {
+          // 右手接球：手往下一沉卸力
+          const p = clamp((lt - 4.6) / 0.32, 0, 1);
+          bx = bR;
+          by = bHand + Math.sin(p * Math.PI) * 7 * k;
+          this.bob = Math.sin(p * Math.PI) * 2.2;
+          this.tilt = 1.4;
+        } else if (lt < 6.05) {
+          // 抱球在胸前：亮相 → 铁山靠两组 → 抖肩舞
+          if (lt < 5.3) {
+            const p = clamp((lt - 4.92) / 0.38, 0, 1);
+            const e = 1 - (1 - p) * (1 - p);
+            bx = bR + (0 - bR) * e;
+            by = bHand + (-92 * k - bHand) * e;
+            this.bob = 1.2 * Math.sin(p * Math.PI);
+            this.tilt = 0.8 * p;
+          } else if (lt < 5.68) {
+            const p = (lt - 5.3) / 0.38;
+            const shove = Math.sin(p * Math.PI * 2);
+            bx = shove * 4 * k;
+            by = -92 * k + Math.abs(shove) * 2 * k;
+            this.bob = 1.5 * Math.abs(shove);
+            this.tilt = shove * 5.5;
+          } else {
+            const p = lt - 5.68;
+            const sh = Math.sin(p * 34);
+            bx = 0;
+            by = -92 * k + Math.abs(sh) * 2.2 * k;
+            this.bob = Math.abs(sh) * 1.6;
+            this.tilt = Math.sin(lt * 17) * 2.6;
+          }
+        } else if (lt < 6.62) {
+          // 右手把球高高举起，左手也扬起来，开心小跳
+          const p = clamp((lt - 6.05) / 0.57, 0, 1);
+          bx = 64 * k * p;
+          by = -92 * k + (-124 * k + 92 * k) * p + Math.sin(p * Math.PI) * 6 * k;
+          this.bob = -Math.sin(Math.min(1, p * 1.25) * Math.PI) * 9;
+          this.tilt = Math.sin(p * Math.PI) * 2;
+        } else {
+          // 收势：把球收回身侧、球渐渐淡出
+          const p = clamp((lt - 6.62) / 0.38, 0, 1);
+          bx = 64 * k + (bR - 64 * k) * p;
+          by = -124 * k + (bHand + 124 * k) * p * p;
+          alpha = 1 - p * p;
+          bscale = 1 - 0.2 * p;
+          this.bob = -1.5 * Math.sin(p * Math.PI);
+          this.tilt = -2.2 * Math.sin(p * Math.PI);
+        }
+        // 身体整体上下浮动（bob）同样作用在球上，保证运球/跳起时球始终贴着身体
+        this.ballFx = { dx: bx, dy: by + this.bob, alpha, spin, scale: bscale };
+        if (now >= this.until) {
+          this.ballFx = null;
+          this.start('idle', rand(0.7, 1.3));
+        }
+        break;
+      }
       case 'dizzy': {
         this.tilt = Math.sin(now * 9) * 7;
         this.bob = Math.abs(Math.sin(now * 4.5)) * 1.5;
@@ -862,7 +1352,12 @@ export class PetEngine {
           break;
         case 'heart':
         case 'zzz':
+        case 'haha':
           p.vx += Math.sin(p.life * 6 + p.id) * 10 * dt;
+          break;
+        case 'puff':
+          p.vx *= 1 - 3 * dt;
+          p.vy *= 1 - 3 * dt;
           break;
         case 'star':
           p.vx *= 1 - 1.8 * dt;
