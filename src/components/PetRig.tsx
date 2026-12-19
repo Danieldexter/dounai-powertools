@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { buildPetSvg, type PetEyes, type PetMood } from '../lib/pet';
+import { LOOP_ALERT_WINDOW_S, recentSessionAnomalies } from '../lib/anomaly';
 import type { SnapshotPayload } from '../types';
 
 export function PetRig({
@@ -67,11 +68,12 @@ export function derivePetState(s: SnapshotPayload | null): PetState {
   }
   const now = Math.max(s.ts, Date.now() / 1000 - 5);
   const recent = (ts: number, win: number) => ts > 0 && now - ts <= win && ts <= now + 60;
-  const loop = s.anomalies.find((a) => a.kind === 'loop_suspect' && recent(a.ts, 1200));
+  // 告警只看「当前会话 + 时间窗内」的异常：snapshot.anomalies 是跨会话历史，旧记录不能一直让桌宠保持告警
+  const loop = recentSessionAnomalies(s, LOOP_ALERT_WINDOW_S, (a) => a.kind === 'loop_suspect')[0];
   if (loop) {
     return { mood: 'alert', alert: loop.summary, shaking: true, title: '检测到疑似死循环，正在告警' };
   }
-  const warn = s.anomalies.find((a) => a.severity === 'warn' && recent(a.ts, 600));
+  const warn = recentSessionAnomalies(s, 600, (a) => a.severity === 'warn')[0];
   if (warn) {
     return { mood: 'warn', alert: warn.summary, shaking: false, title: '最近有工具报错 / 压缩回落' };
   }
@@ -87,10 +89,6 @@ export function derivePetState(s: SnapshotPayload | null): PetState {
     if (pi.kind === 'question') {
       return { mood: 'think', alert: null, shaking: false, title: '在想怎么回答你…' };
     }
-  }
-  if (s.anomalies.some((a) => a.kind === 'loop_suspect')) {
-    // 本会话存在死循环嫌疑（稍早）：保持 warn 提示
-    return { mood: 'warn', alert: s.anomalies.find((a) => a.kind === 'loop_suspect')!.summary, shaking: false, title: '本会话存在死循环嫌疑' };
   }
   const activeRunning = s.active_agents.some((a) => a.status === 'running');
   const lastTs = s.session.last_active_ts;

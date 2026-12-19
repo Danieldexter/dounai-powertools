@@ -2,6 +2,7 @@ import { LayoutGrid, ListTree, ChartColumn, Settings, LoaderCircle, RefreshCw, C
 import type { PanelTab } from '../types';
 import { usePowertoolsStore } from '../store/usePowertoolsStore';
 import { isTauri, setWindowMode } from '../lib/api';
+import { RECENT_ALERT_WINDOW_S, recentSessionAnomalies } from '../lib/anomaly';
 import { SpineHeader } from '../components/SpineHeader';
 import { OverviewTab } from '../components/OverviewTab';
 import { TurnList } from '../components/TurnList';
@@ -67,7 +68,8 @@ export function PanelWindow() {
     );
   }
 
-  const alerts = snapshot.anomalies.filter((a) => a.kind === 'loop_suspect' || a.kind === 'tool_error').length;
+  // 与概览横幅同一口径：仅当前会话、最近 30 分钟内的死循环嫌疑 / 工具报错才在「概览」Tab 上亮红点
+  const alerts = recentSessionAnomalies(snapshot, RECENT_ALERT_WINDOW_S, (a) => a.kind === 'loop_suspect' || a.kind === 'tool_error').length;
 
   return (
     <Shell>

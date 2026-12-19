@@ -265,7 +265,9 @@ function OverviewView({ snapshot, agent }: { snapshot: SnapshotPayload; agent: A
   const tpsWindow = snapshot.speed.window_s;
   const ctx = session?.context ?? null;
   const limit = agent?.context_limit ?? settings.context_limit ?? 300000;
-  const compacts = snapshot.anomalies.filter((a) => a.kind === 'compact_drop').length;
+  // 压缩次数按当前会话统计（snapshot.anomalies 是跨会话历史，不能直接计总数）
+  const curSid = session?.session ?? '';
+  const compacts = snapshot.anomalies.filter((a) => a.kind === 'compact_drop' && a.session_id === curSid).length;
   // 累计曲线优先用逐轮 steps（带轮次号，drop 在压缩轮可见）；退化到 cum_curve / 当前上下文
   const cumPoints: CumPoint[] = useMemo(() => {
     if (agent && agent.steps.length > 0) {

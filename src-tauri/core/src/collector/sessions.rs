@@ -695,7 +695,8 @@ fn parse_chunk(
                         state.last_call_sig = msg_sig;
                         state.last_call_streak = 1;
                     }
-                    if state.last_call_streak >= 3 && state.loop_flagged_turn != turn_seq {
+                    // 同一次连续重复只在第 3 轮记一条「死循环嫌疑」；第 4、5… 轮沿用同一 streak 不再重复记事件（否则异常列表与托盘通知会连环刷屏）
+                    if state.last_call_streak == 3 && state.loop_flagged_turn != turn_seq {
                         flags.push("loop".into());
                         state.loop_flagged_turn = turn_seq;
                         let first_name = names.first().cloned().unwrap_or_default();
@@ -1099,6 +1100,26 @@ mod tests {
         assert_eq!(diff.after_turns, s2.state.assistant_turns);
         assert!(!diff.note.is_empty());
         assert!(s2.anomalies.iter().any(|a| a.kind == "compact_drop"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+
+    #[test]
+    fn long_repeat_streak_flags_loop_once() {
+        let root = tmp_dir("loop-once");
+        let (sid, aid) = ("s-loop", "main");
+        let call = serde_json::json!({"role":"assistant","content":"","tool_calls":[{"id":"x","type":"function","function":{"name":"read_file","arguments":{"path":"a.cpp"}}}]});
+        let traj = write_traj(&root, sid, aid, &[call.clone(), call.clone(), call.clone(), call.clone(), call.clone()]);
+        let s1 = scan_agent(&root, sid, aid, 100000, None, 100.0, None).unwrap();
+        let loops = s1.anomalies.iter().filter(|a| a.kind == "loop_suspect").count();
+        assert_eq!(loops, 1, "连续重复的同一 streak 只记一条死循环嫌疑");
+        let flagged: Vec<i64> = s1
+            .new_turns
+            .iter()
+            .filter(|t| t.flags.iter().any(|f| f == "loop"))
+            .map(|t| t.seq)
+            .collect();
+        assert_eq!(flagged, vec![3], "只有第 3 轮（连续重复首次成立）带 loop 标记");
         let _ = fs::remove_dir_all(&root);
     }
 

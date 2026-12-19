@@ -1,6 +1,7 @@
 import { AlertTriangle, ArrowDownRight, ChevronRight, Flame, Gauge, Timer, Wrench } from 'lucide-react';
 import type { SnapshotPayload } from '../types';
 import { compactTok, fmtPoints, money, pct, pointsOf } from '../lib/format';
+import { RECENT_ALERT_WINDOW_S, recentSessionAnomalies } from '../lib/anomaly';
 import { Sparkline } from './common';
 import { ContextBreakdownCard } from './ContextBreakdownCard';
 import { SubagentStrip } from './SubagentStrip';
@@ -10,7 +11,7 @@ import { setWindowMode } from '../lib/api';
 
 /** 面板 · 概览页：双栏 Bento 主卡 + 4 段拆解 + 子智能体 + 工具 Top + 预算守卫 */
 export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
-  const { cost, session, speed, burn, pricing, settings, anomalies, context_audit } = snapshot;
+  const { cost, session, speed, burn, pricing, settings, context_audit } = snapshot;
   const setDashView = usePowertoolsStore((s) => s.setDashView);
   const setDashSession = usePowertoolsStore((s) => s.setDashSession);
 
@@ -34,7 +35,8 @@ export function OverviewTab({ snapshot }: { snapshot: SnapshotPayload }) {
   const toolStats = (session?.tool_stats ?? []).slice(0, 5);
   const toolMax = Math.max(...toolStats.map((t) => t.calls), 1);
 
-  const alerts = anomalies.filter((a) => a.kind === 'loop_suspect' || a.kind === 'tool_error');
+  // 只提示「当前会话 + 最近 30 分钟」内的死循环嫌疑 / 工具报错；历史记录留在异常中心里查看，避免旧异常一直挂在概览上
+  const alerts = recentSessionAnomalies(snapshot, RECENT_ALERT_WINDOW_S, (a) => a.kind === 'loop_suspect' || a.kind === 'tool_error');
   const openAnomalies = () => {
     setDashView('anomalies');
     if (snapshot.session?.session) setDashSession(snapshot.session.session);

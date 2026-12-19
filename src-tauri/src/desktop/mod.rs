@@ -200,11 +200,12 @@ pub fn spawn_background(app: AppHandle) {
                 }
             }
 
-            // 6) 死循环告警通知（同一嫌疑只通知一次；120 秒内的新事件）
+            // 6) 死循环告警通知（仅当前会话；同一嫌疑只通知一次；120 秒内的新事件）
+            let cur_sid = snap.session.as_ref().map(|s| s.session.as_str()).unwrap_or("");
             if let Some(a) = snap
                 .anomalies
                 .iter()
-                .find(|a| a.kind == "loop_suspect" && a.severity == "alert")
+                .find(|a| a.kind == "loop_suspect" && a.severity == "alert" && a.session_id == cur_sid)
             {
                 let key = format!("{}#{}", a.session_id, a.turn_seq);
                 if key != last_loop_key && (snap.ts - a.ts).abs() <= 120.0 {
