@@ -466,7 +466,7 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
           {
             key: 'pet_scale',
             label: '桌宠大小',
-            hint: 'Ctrl+滚轮缩放（40%–400%），Ctrl+0 还原；也可在这里一键重置',
+            hint: 'Ctrl+滚轮缩放（40% 起，放大不设上限；4 倍后按比例步进），Ctrl+0 还原；也可在这里一键重置',
             kws: '桌宠 pet 缩放 大小 scale 尺寸 重置 还原 100%',
             ctrl: (
               <span className="row gap-4">

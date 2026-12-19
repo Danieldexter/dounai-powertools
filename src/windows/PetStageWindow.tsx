@@ -1,7 +1,7 @@
 // 全屏桌宠舞台（#/pet-stage）：60fps 物理/行为引擎 + 内联 SVG 骨架动图 + Canvas 粒子 + 合成音效 +
 // 动态穿透命中圆上报。窗口本身由 Rust pet_stage.rs 维护为无焦点全屏透明层。
 // 性能：rAF 主循环直接写 DOM（transform / 阴影 / 告警圈 / 粒子 Canvas），React state 只在低频事件（动作、拖拽、缩放、提示）更新。
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { isTauri, saveSettings, setWindowMode } from '../lib/api';
@@ -12,7 +12,7 @@ import { usePowertoolsStore } from '../store/usePowertoolsStore';
 import { PET_ACTIONS_META, PET_BOX_H, PET_BOX_W, PET_HIT_OFFSET_Y, PET_HIT_RX, PET_HIT_RY, PET_RIG_FEET_INSET } from '../pet/assets';
 import type { PetAction } from '../pet/assets';
 import { PetAudio, unlockPetAudio } from '../pet/audio';
-import { CLONE_MAX, CLONE_TTL_S, PetEngine, type PetFrame, type PetParticle, type StageInput, type StageMode } from '../pet/engine';
+import { cloneTtlForCount, PetEngine, type PetFrame, type PetParticle, type StageInput, type StageMode } from '../pet/engine';
 import { PetRigDriver } from '../pet/rigPose';
 
 interface StageEventPayload {
@@ -30,9 +30,8 @@ interface StageEventPayload {
 
 const LS_MUTED = 'dounai:pet-muted';
 const LS_PET_SCALE = 'dounai:pet-scale';
-/** 角色缩放：40%–400%，按住 Ctrl 滚动滚轮调节（Ctrl+0 还原 100%，设置页也可重置） */
+/** 角色缩放：40% 起，放大不设上限；按住 Ctrl 滚动滚轮调节（Ctrl+0 还原 100%，设置页也可重置） */
 const PET_SCALE_MIN = 0.4;
-const PET_SCALE_MAX = 4;
 const PET_SCALE_DEFAULT = 1;
 
 const RIG_FILTER_PANIC = 'drop-shadow(0 0 12px rgba(248,113,113,.38)) drop-shadow(0 8px 8px rgba(40,24,8,.18))';
@@ -44,7 +43,7 @@ const BALL_D = 40;
 
 function clampPetScale(v: number): number {
   if (!Number.isFinite(v)) return PET_SCALE_DEFAULT;
-  return Math.min(PET_SCALE_MAX, Math.max(PET_SCALE_MIN, Math.round(v * 100) / 100));
+  return Math.max(PET_SCALE_MIN, Math.round(v * 100) / 100);
 }
 
 function loadPetScale(): number {
@@ -226,8 +225,8 @@ interface CloneRuntime {
   mood: PetMood;
 }
 
-/** 独立影分身演员：自带一份 2.5D 骨架 SVG，位置 / 姿态 / 透明度由主循环 rAF 直写 DOM */
-function CloneActor({
+/** 独立影分身演员：自带一份 2.5D 骨架 SVG，位置 / 姿态 / 透明度由主循环 rAF 直写 DOM；memo 避免新增/移除分身时重复重渲染已有分身 */
+const CloneActor = memo(function CloneActor({
   id,
   html,
   register,
@@ -291,7 +290,7 @@ function CloneActor({
       />
     </div>
   );
-}
+});
 
 export function PetStageWindow() {
   const snapshot = usePowertoolsStore((s) => s.snapshot);
@@ -368,7 +367,7 @@ export function PetStageWindow() {
   if (!cloneDriverRef.current) cloneDriverRef.current = new PetRigDriver();
   const cloneVisibleRef = useRef(false);
 
-  // 连点召唤的独立影分身（最多 CLONE_MAX 个）：每个分身一套独立引擎 + 独立骨架 DOM，跑约 3 分钟后化烟消失
+  // 连点召唤的独立影分身（数量无上限，每个分身一套独立引擎 + 独立骨架 DOM；数量越多存活越短：180s / 当前数量，下限 3s）
   const [cloneIds, setCloneIds] = useState<number[]>([]);
   const cloneSeqRef = useRef(1);
   const cloneHtmlRef = useRef<Map<number, string>>(new Map());
@@ -461,7 +460,7 @@ export function PetStageWindow() {
   const spawnClone = useCallback(() => {
     const eng = engRef.current;
     if (!eng) return;
-    if (cloneRuntimeRef.current.size >= CLONE_MAX) return;
+    // 数量无上限：随着分身变多，每个分身的存活时长按 180s / 当前数量 缩短（下限 3s），旧分身的计时也同步收紧
     // 戳跳腾空时也照样允许分身（生成点落在主宠脚下的地面基准线 groundY）
     const k = petScaleRef.current;
     const w = window.innerWidth || 1280;
@@ -484,12 +483,17 @@ export function PetStageWindow() {
     ce.simTime = Math.random() * 10;
     ce.kickRoam();
     const id = cloneSeqRef.current++;
+    const live = cloneRuntimeRef.current.size + 1;
+    const ttlNow = cloneTtlForCount(live);
+    for (const rt of cloneRuntimeRef.current.values()) {
+      if (rt.ttl > ttlNow) rt.ttl = ttlNow;
+    }
     cloneHtmlRef.current.set(id, buildPetSvg(`petStageRigClone-${id}`));
     cloneRuntimeRef.current.set(id, {
       eng: ce,
       driver: new PetRigDriver(),
       bornAt: performance.now() / 1000,
-      ttl: CLONE_TTL_S,
+      ttl: ttlNow,
       svg: null,
       mood: 'happy',
     });
@@ -522,7 +526,8 @@ export function PetStageWindow() {
       acc = 0;
       lastStepAt = now;
       const cur = petScaleRef.current;
-      const step = dir > 0 ? (cur < 2 ? 0.1 : cur < 3.5 ? 0.25 : 0.5) : cur <= 2 ? 0.1 : cur <= 4 ? 0.25 : 0.5;
+      // 4 倍以内按固定步进（0.1 / 0.25 / 0.5）；超过 4 倍后按 20% 比例步进，可以一直滚到任意大（不设上限）
+      const step = cur < 2 ? 0.1 : cur < 4 ? 0.25 : cur < 8 ? 0.5 : cur * 0.2;
       const next = clampPetScale(cur + dir * step);
       if (applyScale(next, true)) {
         setShowHint(false);
@@ -786,8 +791,11 @@ export function PetStageWindow() {
       let cloneParticles: PetParticle[] | null = null;
       if (cloneRuntimeRef.current.size) {
         const nowSec = now / 1000;
+        // 数量越多存活越短：按当前存活数量收紧每个分身的有效存活上限（只缩不涨：数量回落也不会让幸存分身变长命）
+        const ttlCap = cloneTtlForCount(cloneRuntimeRef.current.size);
         for (const [cid, rt] of cloneRuntimeRef.current) {
           const ce = rt.eng;
+          if (rt.ttl > ttlCap) rt.ttl = ttlCap;
           ce.update(dt, { cursorX, cursorY, mood: rt.mood, shaking: false, roam: true, mode: 'free', perch: null });
           ce.drainSounds(); // 分身的脚步/动作音不播放，避免多只叠音吵闹；出现/消失音效由主引擎发
           const remaining = rt.ttl - (nowSec - rt.bornAt);
@@ -945,11 +953,11 @@ export function PetStageWindow() {
         openPanelOrDashboard(true);
         return;
       }
-      // 连点计数（3 秒滚动窗口）：累计 3 下召唤一个影分身（最多 CLONE_MAX 个），分身自由漫步/小跑约 3 分钟后化烟消失
+      // 连点计数（3 秒滚动窗口）：累计 3 下召唤一个影分身（数量无上限，越多存活越短：180s / 当前数量，下限 3s），分身自由漫步/小跑，到时化烟消失
       tapBoostUntilRef.current = now + TAP_BOOST_HOLD_MS;
       const taps = tapBurstRef.current.filter((t) => now - t < CLONE_TAP_WINDOW_MS);
       taps.push(now);
-      const wantClone = taps.length >= CLONE_TAP_NEED && cloneRuntimeRef.current.size < CLONE_MAX;
+      const wantClone = taps.length >= CLONE_TAP_NEED;
       if (wantClone) {
         if (dblTimerRef.current != null) {
           window.clearTimeout(dblTimerRef.current);
@@ -1271,7 +1279,7 @@ export function PetStageWindow() {
           ref={hitRef}
           role="button"
           aria-label={`豆奶桌宠 · ${PET_ACTIONS_META[ui.action].label}`}
-          title={`${pet.title} · 3 秒内连点 3 下召唤影分身 · 单击逗豆奶 · 长按：脑袋分身术 / 肚皮捧腹大笑 / 脚边打篮球 · 右键打开面板 · 按住拖动可抛掷 · 头顶悬停晃手摸头 · 双击头部打开分析台 · Ctrl+滚轮缩放 / Ctrl+0 还原`}
+          title={`${pet.title} · 3 秒内连点 3 下召唤影分身（数量无上限，越多消失越快） · 单击逗豆奶 · 长按：脑袋分身术 / 肚皮捧腹大笑 / 脚边打篮球 · 右键打开面板 · 按住拖动可抛掷 · 头顶悬停晃手摸头 · 双击头部打开分析台 · Ctrl+滚轮缩放（无上限放大） / Ctrl+0 还原`}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={(e) => endGrab(e)}
@@ -1360,7 +1368,7 @@ export function PetStageWindow() {
             whiteSpace: 'nowrap',
           }}
         >
-          3 秒内连点 3 下召唤影分身 · 单击逗豆奶 · 长按：脑袋分身术 / 肚皮捧腹大笑 / 脚边打篮球 · 右键面板 · 拖动可抛掷 · 摸头晃手 · Ctrl+滚轮缩放
+          3 秒内连点 3 下召唤影分身（无限分身 · 越多消失越快） · 单击逗豆奶 · 长按：脑袋分身术 / 肚皮捧腹大笑 / 脚边打篮球 · 右键面板 · 拖动可抛掷 · 摸头晃手 · Ctrl+滚轮缩放
         </div>
       )}
       {/* Ctrl+滚轮缩放豆奶时的百分比提示 */}

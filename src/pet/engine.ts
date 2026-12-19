@@ -95,10 +95,15 @@ export interface PetBallFx {
 
 /** 唱跳篮球总时长（秒）：接球 → 运球 → 换手 → 转球 → 抛接 → 铁山靠/抖肩 → 举球定格 */
 export const BASKETBALL_DUR = 7.0;
-/** 影分身（连点召唤）存活时长（秒）：自由跑约 3 分钟后化烟消失 */
+/** 影分身（连点召唤）基准存活时长（秒）：只有 1 个分身时生效；数量越多存活越短，无数量上限 */
 export const CLONE_TTL_S = 180;
-/** 同时存在的影分身数量上限 */
-export const CLONE_MAX = 3;
+/** 影分身最短存活时长（秒）：分身数量非常多时保底，避免瞬间蒸发 */
+export const CLONE_MIN_TTL_S = 3;
+/** 同时存在 count 个分身时每个分身的有效存活时长（秒）：1 个 180s → 2 个 90s → 3 个 60s → …，下限 3s；数量无限、越多消失越快 */
+export function cloneTtlForCount(count: number): number {
+  const n = Math.max(1, Math.floor(count));
+  return Math.max(CLONE_MIN_TTL_S, CLONE_TTL_S / n);
+}
 /** 唱跳篮球时间轴点缀事件：与 rigPose 姿态 / audio 音效共用同一套节拍（运球球拍周期 0.56s，落地在下压 42% 处） */
 const BBALL_EVENTS: { t: number; kind: 'catch' | 'bounce' | 'spin' | 'toss' | 'shove' | 'shimmy' | 'lift' | 'note' }[] = [
   { t: 0.62, kind: 'catch' },
@@ -249,7 +254,8 @@ export class PetEngine {
   setScale(value: number) {
     const k = Number(value);
     if (!Number.isFinite(k)) return;
-    this.scale = Math.max(0.4, Math.min(4, Math.round(k * 100) / 100));
+    // 放大不设上限（只保留最小 0.4 倍下限）
+    this.scale = Math.max(0.4, Math.round(k * 100) / 100);
   }
 
   hitCenter(): { x: number; y: number } {

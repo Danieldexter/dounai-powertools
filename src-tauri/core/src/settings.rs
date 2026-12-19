@@ -43,7 +43,8 @@ pub fn sanitize(mut s: UserSettings) -> UserSettings {
     if !s.pet_scale.is_finite() || s.pet_scale <= 0.0 {
         s.pet_scale = 1.0;
     }
-    s.pet_scale = (s.pet_scale.clamp(0.4, 4.0) * 100.0).round() / 100.0;
+    // 放大不设上限（只保留 0.4 倍下限）
+    s.pet_scale = (s.pet_scale.max(0.4) * 100.0).round() / 100.0;
     let sc = s.ui_scale.round();
     if !matches!(sc as i64, 90 | 100 | 115 | 130) {
         s.ui_scale = 115.0;
@@ -135,8 +136,9 @@ pub fn apply_patch(s: &mut UserSettings, patch: &Value) -> Result<Vec<String>, S
             }
             "pet_scale" => {
                 if let Some(x) = f64_of(v) {
+                    // 放大不设上限（只保留 0.4 倍下限）
                     if x.is_finite() && x > 0.0 {
-                        s.pet_scale = (x.clamp(0.4, 4.0) * 100.0).round() / 100.0;
+                        s.pet_scale = (x.max(0.4) * 100.0).round() / 100.0;
                         applied.push(k.clone());
                     }
                 }

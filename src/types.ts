@@ -81,7 +81,7 @@ export interface UserSettings {
   pet_intent_enabled?: boolean;
   /** 桌宠舞台模式：free 自由漫步 / perch 停靠豆包顶栏 / quiet 安静陪伴 */
   pet_stage_mode?: 'free' | 'perch' | 'quiet' | string;
-  /** 桌宠缩放 0.4–4.0（默认 1.0） */
+  /** 桌宠缩放 ≥ 0.4（默认 1.0，放大不设上限） */
   pet_scale?: number;
   always_on_top: boolean;
   /** 全局 UI 缩放百分比：90 / 100 / 115 / 130，默认 115 */
