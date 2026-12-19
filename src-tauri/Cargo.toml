@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "dounai-powertools"
-version = "2.2.0"
+version = "2.2.1"
 edition = "2021"
 description = "Doubao Powertools v2 — 豆包工作本地用量 / 上下文监控桌面端（Tauri v2）"
 authors = ["Danieldexter"]
