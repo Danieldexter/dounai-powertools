@@ -200,6 +200,15 @@ function drawParticles(canvas: HTMLCanvasElement, particles: PetParticle[]) {
 
 /** 影分身消失前淡出 + 微缩的时长（秒） */
 const CLONE_FADE_S = 0.8;
+/** 连点召唤影分身：滚动窗口内累计 CLONE_TAP_NEED 次点击即出 1 个分身（窗口放宽到 3 秒，从容连点也能触发） */
+const CLONE_TAP_NEED = 3;
+const CLONE_TAP_WINDOW_MS = 3000;
+/** 连点期间（每点一下后 3.2 秒内）临时放大命中椭圆，追着走动的豆奶点也能点中 */
+const TAP_HIT_BOOST = 1.4;
+const TAP_BOOST_HOLD_MS = 3200;
+/** 双击头部打开分析台的确认延迟：给第 3 下连点留出取消窗口 */
+const DBL_CONFIRM_MS = 600;
+const DBL_INTERVAL_MS = 320;
 
 interface CloneDom {
   box: HTMLDivElement;
@@ -327,6 +336,9 @@ export function PetStageWindow() {
   const lastTapRef = useRef(0);
   /** 双击头部打开分析台的延迟定时器：给连点 3 下召唤影分身留出判定窗口（第 3 击命中则取消打开分析台） */
   const dblTimerRef = useRef<number | null>(null);
+  const hitRef = useRef<HTMLDivElement | null>(null);
+  /** 连点命中放大截止时刻（performance.now()）：期间 DOM 命中椭圆与 Rust 动态穿透上报同步临时放大 */
+  const tapBoostUntilRef = useRef(0);
   const lastMouseRef = useRef({ x: window.innerWidth * 0.7, y: window.innerHeight * 0.6 });
   const lastHitRef = useRef({ cx: -99999, cy: -99999, rx: -1, ry: -1, drag: false, t: 0 });
   /** 缩小豆奶时短时保留缩小前的命中椭圆，避免鼠标还在原位置却因命中区先缩小而收不到后续滚轮事件 */
@@ -395,11 +407,12 @@ export function PetStageWindow() {
     const ox = ev?.work_x ?? 0;
     const oy = ev?.work_y ?? 0;
     const off = clickThroughRef.current;
+    const tapBoost = nowMs < tapBoostUntilRef.current ? TAP_HIT_BOOST : 1;
     void invoke('pet_stage_hitbox', {
       cx: ox + hc.x * dpr,
       cy: oy + hc.y * dpr,
-      rx: off ? 0 : PET_HIT_RX * hitK * dpr,
-      ry: off ? 0 : PET_HIT_RY * hitK * dpr,
+      rx: off ? 0 : PET_HIT_RX * hitK * tapBoost * dpr,
+      ry: off ? 0 : PET_HIT_RY * hitK * tapBoost * dpr,
       dragging,
     }).catch(() => {});
   }, []);
@@ -449,7 +462,7 @@ export function PetStageWindow() {
     const eng = engRef.current;
     if (!eng) return;
     if (cloneRuntimeRef.current.size >= CLONE_MAX) return;
-    if (eng.dragging || eng.airborne) return;
+    // 戳跳腾空时也照样允许分身（生成点落在主宠脚下的地面基准线 groundY）
     const k = petScaleRef.current;
     const w = window.innerWidth || 1280;
     const h = window.innerHeight || 800;
@@ -837,7 +850,19 @@ export function PetStageWindow() {
       const ox = ev?.work_x ?? 0;
       const oy = ev?.work_y ?? 0;
       const off = clickThroughRef.current;
-      const phys = { cx: ox + hc.x * dpr, cy: oy + hc.y * dpr, rx: off ? 0 : PET_HIT_RX * hitK * dpr, ry: off ? 0 : PET_HIT_RY * hitK * dpr };
+      // 连点期间临时放大命中椭圆（DOM 命中层 + Rust 动态穿透上报同步），方便追着移动中的豆奶连续点击
+      const tapNow = now < tapBoostUntilRef.current;
+      const tapBoost = tapNow ? TAP_HIT_BOOST : 1;
+      const hitDiv = hitRef.current;
+      if (hitDiv && off === false) {
+        const tag = tapNow ? '1' : '0';
+        if (hitDiv.dataset.boost !== tag) {
+          hitDiv.dataset.boost = tag;
+          hitDiv.style.width = `${PET_HIT_RX * 2 * tapBoost}px`;
+          hitDiv.style.height = `${PET_HIT_RY * 2 * tapBoost}px`;
+        }
+      }
+      const phys = { cx: ox + hc.x * dpr, cy: oy + hc.y * dpr, rx: off ? 0 : PET_HIT_RX * hitK * tapBoost * dpr, ry: off ? 0 : PET_HIT_RY * hitK * tapBoost * dpr };
       const dragLease = leaseRef.current;
       const lh = lastHitRef.current;
       const moved = Math.hypot(phys.cx - lh.cx, phys.cy - lh.cy) > 3;
@@ -920,10 +945,11 @@ export function PetStageWindow() {
         openPanelOrDashboard(true);
         return;
       }
-      // 连点计数（1.5 秒滚动窗口）：累计 3 下召唤一个影分身（最多 CLONE_MAX 个），分身自由漫步/小跑约 3 分钟后化烟消失
-      const taps = tapBurstRef.current.filter((t) => now - t < 1500);
+      // 连点计数（3 秒滚动窗口）：累计 3 下召唤一个影分身（最多 CLONE_MAX 个），分身自由漫步/小跑约 3 分钟后化烟消失
+      tapBoostUntilRef.current = now + TAP_BOOST_HOLD_MS;
+      const taps = tapBurstRef.current.filter((t) => now - t < CLONE_TAP_WINDOW_MS);
       taps.push(now);
-      const wantClone = taps.length >= 3 && cloneRuntimeRef.current.size < CLONE_MAX && !eng.dragging && !eng.airborne;
+      const wantClone = taps.length >= CLONE_TAP_NEED && cloneRuntimeRef.current.size < CLONE_MAX;
       if (wantClone) {
         if (dblTimerRef.current != null) {
           window.clearTimeout(dblTimerRef.current);
@@ -934,8 +960,8 @@ export function PetStageWindow() {
         spawnClone();
         return;
       }
-      if (taps.length >= 3) {
-        // 连点已满 3 下但这次没能召唤（分身已满 / 正被拖拽或腾空）：结束本次连点，不把它当成双击打开分析台
+      if (taps.length >= CLONE_TAP_NEED) {
+        // 连点已满 3 下但这次没能召唤（分身已满 / 正被拖拽）：结束本次连点，不把它当成双击打开分析台
         tapBurstRef.current = [];
         if (dblTimerRef.current != null) {
           window.clearTimeout(dblTimerRef.current);
@@ -947,8 +973,8 @@ export function PetStageWindow() {
         return;
       }
       tapBurstRef.current = taps;
-      // 双击头部打开分析台：延迟 260ms 确认不是三连点（连点第 3 下会取消并改为召唤影分身）
-      if (region === 'head' && now - lastTapRef.current < 300) {
+      // 双击头部打开分析台：延迟确认是否三连点（连点第 3 下会取消并改为召唤影分身）
+      if (region === 'head' && now - lastTapRef.current < DBL_INTERVAL_MS) {
         lastTapRef.current = now;
         if (dblTimerRef.current != null) window.clearTimeout(dblTimerRef.current);
         dblTimerRef.current = window.setTimeout(() => {
@@ -956,7 +982,7 @@ export function PetStageWindow() {
           lastTapRef.current = 0;
           tapBurstRef.current = [];
           openPanelOrDashboard(true);
-        }, 260);
+        }, DBL_CONFIRM_MS);
         eng.cheer();
         return;
       }
@@ -1242,9 +1268,10 @@ export function PetStageWindow() {
         />
         {/* 命中椭圆：与 Rust 侧 hitbox 椭圆完全重合（中心 = hitCenter），不再有透明死区或误触框 */}
         <div
+          ref={hitRef}
           role="button"
           aria-label={`豆奶桌宠 · ${PET_ACTIONS_META[ui.action].label}`}
-          title={`${pet.title} · 连点 3 下召唤影分身 · 单击逗豆奶 · 长按：脑袋分身术 / 肚皮捧腹大笑 / 脚边打篮球 · 右键打开面板 · 按住拖动可抛掷 · 头顶悬停晃手摸头 · 双击头部打开分析台 · Ctrl+滚轮缩放 / Ctrl+0 还原`}
+          title={`${pet.title} · 3 秒内连点 3 下召唤影分身 · 单击逗豆奶 · 长按：脑袋分身术 / 肚皮捧腹大笑 / 脚边打篮球 · 右键打开面板 · 按住拖动可抛掷 · 头顶悬停晃手摸头 · 双击头部打开分析台 · Ctrl+滚轮缩放 / Ctrl+0 还原`}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={(e) => endGrab(e)}
@@ -1261,6 +1288,7 @@ export function PetStageWindow() {
             height: PET_HIT_RY * 2,
             transform: 'translate(-50%, -50%)',
             borderRadius: '50%',
+            transition: 'width .16s ease, height .16s ease',
             pointerEvents: clickThrough ? 'none' : 'auto',
             cursor: ui.dragging ? 'grabbing' : 'grab',
             touchAction: 'none',
@@ -1332,7 +1360,7 @@ export function PetStageWindow() {
             whiteSpace: 'nowrap',
           }}
         >
-          连点 3 下召唤影分身 · 单击逗豆奶 · 长按：脑袋分身术 / 肚皮捧腹大笑 / 脚边打篮球 · 右键面板 · 拖动可抛掷 · 摸头晃手 · Ctrl+滚轮缩放
+          3 秒内连点 3 下召唤影分身 · 单击逗豆奶 · 长按：脑袋分身术 / 肚皮捧腹大笑 / 脚边打篮球 · 右键面板 · 拖动可抛掷 · 摸头晃手 · Ctrl+滚轮缩放
         </div>
       )}
       {/* Ctrl+滚轮缩放豆奶时的百分比提示 */}
