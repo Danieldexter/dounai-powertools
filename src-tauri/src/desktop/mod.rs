@@ -6,14 +6,56 @@ pub mod pet_stage;
 pub mod tray;
 pub mod vibrancy;
 pub mod watcher;
+pub mod webview_cache;
 pub mod windows;
 
 use crate::AppState;
 use dounai_core::engine::RefreshOpts;
 use dounai_core::runtime;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
+
+/// 退出前清理（幂等、有界等待、任意线程可调用）：
+/// 1) 置 shutdown 标志，后台线程退出循环；2) 释放文件 watcher；
+/// 3) 最多等待 4 秒拿到引擎锁（等待当前 refresh 结束），执行 Engine::shutdown()
+///    （强制落盘缓存 → PRAGMA optimize → wal_checkpoint(TRUNCATE) → 关闭 SQLite 连接）。
+/// 超时则继续退出，绝不无限阻塞。
+pub fn shutdown_engine(app: &AppHandle) {
+    let Some(st) = app.try_state::<AppState>() else {
+        return;
+    };
+    st.shutdown.store(true, Ordering::SeqCst);
+    // 先在锁外取出 watcher 再 drop，避免持锁 drop 阻塞
+    let watcher = st.watcher.lock().ok().and_then(|mut slot| slot.take());
+    drop(watcher);
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        match st.engine.try_lock() {
+            Ok(mut eng) => {
+                eng.shutdown();
+                break;
+            }
+            Err(std::sync::TryLockError::Poisoned(_)) => break,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if Instant::now() >= deadline {
+                    eprintln!("[shutdown] 等待 refresh 结束超时（4s），直接退出");
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+    }
+}
+
+/// 托盘「退出」/ follow_exit 共用：在后台线程完成 shutdown 后再 app.exit(0)，不阻塞 UI 线程。
+pub fn shutdown_and_exit(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        shutdown_engine(&app);
+        app.exit(0);
+    });
+}
 
 /// 仅在设置开启「跟随豆包工作窗口」时读取前景窗口标题；关闭时返回 None（回退最近活跃会话）。
 pub fn follow_title(follow_doubao: bool) -> Option<String> {
@@ -22,6 +64,29 @@ pub fn follow_title(follow_doubao: bool) -> Option<String> {
     } else {
         None
     }
+}
+
+/// 切换桌宠窗口形态：stage（全屏舞台）/ corner（角落小窗）。
+/// 持久化到 settings.pet_window_mode，广播快照，并立即切换窗口（托盘 / 命令面板 / 设置页共用同一状态）。
+pub fn set_pet_window_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
+    let persisted = match mode {
+        "stage" | "pet" => "stage",
+        "corner" | "pet_corner" => "corner",
+        other => return Err(format!("未知桌宠窗口形态: {other}")),
+    };
+    let snap = {
+        let st = app.state::<AppState>();
+        let mut eng = st.engine.lock().map_err(|_| "引擎锁失败".to_string())?;
+        eng.save_settings(&serde_json::json!({ "pet_window_mode": persisted }))?;
+        let chat_title = follow_title(eng.settings.follow_doubao);
+        eng.refresh(RefreshOpts {
+            chat_title,
+            force: false,
+            now: None,
+        })
+    };
+    let _ = app.emit("dounai://snapshot", &snap);
+    windows::set_mode(app, if persisted == "corner" { "pet_corner" } else { "pet" })
 }
 
 /// 托盘菜单：切换桌宠舞台模式（free 自由漫步 / perch 停靠豆包顶栏 / quiet 安静陪伴）。
@@ -154,24 +219,34 @@ pub fn spawn_background(app: AppHandle) {
         // 豆包工作主窗是否处于最小化/收起（None = 还没观察过）；min_hidden_float 记录因最小化被收起前可见的悬浮窗形态
         let mut last_doubao_min: Option<bool> = None;
         let mut min_hidden_float: Option<&'static str> = None;
+        let mut last_refresh_at: Option<Instant> = None;
+        let shutdown = app
+            .try_state::<AppState>()
+            .map(|st| st.shutdown.clone())
+            .unwrap_or_default();
         loop {
             std::thread::sleep(Duration::from_millis(400));
+            if shutdown.load(Ordering::SeqCst) {
+                return;
+            }
             tick += 1;
 
-            // 1) 处理来自 MCP / CLI 的 runtime 命令文件
-            let cmds = match app.try_state::<AppState>() {
-                Some(st) => runtime::take_commands(&st.runtime_dir),
-                None => Vec::new(),
-            };
-            for c in cmds {
-                match c.as_str() {
-                    "open_dashboard" => {
-                        let _ = windows::set_mode(&app, "dashboard");
-                    }
-                    "close_float_widget" => windows::hide_floats(&app),
-                    other => {
-                        if let Some(m) = other.strip_prefix("open_float_widget:") {
-                            let _ = windows::set_mode(&app, m.trim());
+            // 1) 每 2 秒处理一次来自 MCP / CLI 的 runtime 命令文件（400ms tick 不做目录遍历）
+            if tick == 1 || tick % 5 == 0 {
+                let cmds = match app.try_state::<AppState>() {
+                    Some(st) => runtime::take_commands(&st.runtime_dir),
+                    None => Vec::new(),
+                };
+                for c in cmds {
+                    match c.as_str() {
+                        "open_dashboard" => {
+                            let _ = windows::set_mode(&app, "dashboard");
+                        }
+                        "close_float_widget" => windows::hide_floats(&app),
+                        other => {
+                            if let Some(m) = other.strip_prefix("open_float_widget:") {
+                                let _ = windows::set_mode(&app, m.trim());
+                            }
                         }
                     }
                 }
@@ -195,14 +270,13 @@ pub fn spawn_background(app: AppHandle) {
                         if running && !prev {
                             just_started = true;
                             let _ = windows::set_mode(&app, "panel");
-                            tray::notify(&app, "dounai · 随豆包工作启动", "检测到豆包工作已启动 · 已自动唤出面板");
                         } else if !running && prev {
                             if follow_exit {
+                                shutdown_engine(&app);
                                 app.exit(0);
                                 return;
                             }
                             windows::hide_floats(&app);
-                            tray::notify(&app, "dounai · 随豆包工作启动", "豆包工作已退出 · 悬浮窗已隐藏，托盘中待命");
                         }
                     }
                     // 2.5.1) 豆包工作主窗最小化 / 收起到托盘 → 悬浮窗一并收起至托盘；恢复窗口 → 重新显示（不抢焦点）
@@ -215,7 +289,6 @@ pub fn spawn_background(app: AppHandle) {
                                     if let Some(label) = windows::visible_float(&app) {
                                         min_hidden_float = Some(label);
                                         windows::hide_floats(&app);
-                                        tray::notify(&app, "dounai · 随豆包工作启动", "豆包工作已最小化 · 悬浮窗已收起至托盘");
                                     }
                                 }
                             }
@@ -224,13 +297,11 @@ pub fn spawn_background(app: AppHandle) {
                                     if let Some(label) = windows::visible_float(&app) {
                                         min_hidden_float = Some(label);
                                         windows::hide_floats(&app);
-                                        tray::notify(&app, "dounai · 随豆包工作启动", "豆包工作已最小化 · 悬浮窗已收起至托盘");
                                     }
                                 } else if let Some(label) = min_hidden_float.take() {
                                     // 最小化期间用户已手动打开别的悬浮窗时不再抢回
                                     if windows::visible_float(&app).is_none() {
                                         windows::restore_float(&app, label);
-                                        tray::notify(&app, "dounai · 随豆包工作启动", "豆包工作已恢复 · 悬浮窗已重新显示");
                                     }
                                 }
                             }
@@ -247,14 +318,18 @@ pub fn spawn_background(app: AppHandle) {
                 }
             }
 
-            // 2) 首轮 / 文件变化 / 每 8 秒刷新一次快照
-            let dirty = app
-                .try_state::<AppState>()
-                .map(|st| st.dirty.swap(false, Ordering::SeqCst))
-                .unwrap_or(false);
-            if tick != 1 && !dirty && tick % 20 != 0 {
+            // 2) 首轮 / 每 8 秒定时刷新；dirty 事件做 1 秒最小间隔防抖/合并（消费前不丢标志）
+            let now_i = Instant::now();
+            let dirty = app.try_state::<AppState>().map(|st| st.dirty.load(Ordering::SeqCst)).unwrap_or(false);
+            let periodic = tick == 1 || tick % 20 == 0;
+            let dirty_due = dirty && last_refresh_at.map(|t| now_i.duration_since(t) >= Duration::from_secs(1)).unwrap_or(true);
+            if !periodic && !dirty_due {
                 continue;
             }
+            if let Some(st) = app.try_state::<AppState>() {
+                st.dirty.store(false, Ordering::SeqCst);
+            }
+            last_refresh_at = Some(now_i);
 
             let snap = {
                 let Some(st) = app.try_state::<AppState>() else { continue };

@@ -1,6 +1,6 @@
 [package]
 name = "dounai-core"
-version = "2.2.2"
+version = "2.3.0"
 edition = "2021"
 description = "Doubao Powertools v2 core engine — local read-only collectors, SQLite/FTS5 history, billing, analyzers, exports, MCP stdio"
 
@@ -11,3 +11,6 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 snap = "1"
 regex = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[dev-dependencies]
+tempfile = "3"

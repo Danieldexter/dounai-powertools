@@ -144,6 +144,8 @@ export function defaultDemoSettings(): UserSettings {
     cache_hit_rate: 0.68,
     model_override: null,
     pet_roam: true,
+    pet_window_mode: 'stage',
+    pet_stage_mode: 'free',
     pet_click_through: false,
     pet_click_open: true,
     always_on_top: true,
@@ -830,7 +832,7 @@ export function buildDemoSnapshot(theme: string): SnapshotPayload {
       },
     ],
     sessions_dir: 'C:\\Users\\…\\DoubaoWork\\User Data\\Default\\.sessions',
-    version: '2.2.2',
+    version: '2.3.0',
     pet_intent: null,
   };
 }

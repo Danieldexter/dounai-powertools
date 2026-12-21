@@ -20,6 +20,8 @@ pub struct AppState {
     pub engine: Arc<Mutex<CoreEngine>>,
     pub runtime_dir: PathBuf,
     pub dirty: Arc<AtomicBool>,
+    /// 退出标志：通知后台 tick 线程停止
+    pub shutdown: Arc<AtomicBool>,
     /// 文件监听 watcher（必须保活；进程退出时随状态释放）
     pub watcher: Mutex<Option<notify::RecommendedWatcher>>,
 }
@@ -51,6 +53,7 @@ pub fn run() -> Result<(), String> {
     let engine = CoreEngine::open(paths)?;
     let engine = Arc::new(Mutex::new(engine));
     let dirty = Arc::new(AtomicBool::new(false));
+    let shutdown = Arc::new(AtomicBool::new(false));
 
     let app = tauri::Builder::default()
         // 单实例：二次启动时唤起已有实例的主面板
@@ -67,6 +70,7 @@ pub fn run() -> Result<(), String> {
             engine: engine.clone(),
             runtime_dir: runtime_dir.clone(),
             dirty: dirty.clone(),
+            shutdown: shutdown.clone(),
             watcher: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
@@ -84,6 +88,8 @@ pub fn run() -> Result<(), String> {
             commands::export_report,
             commands::save_settings,
             commands::save_pricing,
+            commands::prune_history,
+            commands::run_history_maintenance,
             commands::set_window_mode,
             commands::set_always_on_top,
             commands::pet_stage_hitbox,
@@ -139,6 +145,15 @@ pub fn run() -> Result<(), String> {
             }
             // 后台线程：runtime 命令、监听脏标记、定时刷新快照并 emit dounai://snapshot
             desktop::spawn_background(handle.clone());
+            // 启动时异步检查 WebView2 纯缓存目录大小（>150MB 才清理，不阻塞启动、不触碰登录态）
+            if let Some(webview_root) = desktop::webview_cache::default_webview_dir() {
+                if webview_root.is_dir() {
+                    desktop::webview_cache::maybe_clean_on_startup(
+                        webview_root,
+                        desktop::webview_cache::DEFAULT_THRESHOLD_BYTES,
+                    );
+                }
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -186,11 +201,20 @@ pub fn run() -> Result<(), String> {
 
     app.run(move |app_handle, event| {
         if let tauri::RunEvent::Exit = event {
+            // 兜底：无论从哪个路径退出，都完成 engine shutdown（幂等、有界等待）+ WAL 清理
+            desktop::shutdown_engine(app_handle);
             if let Some(state) = app_handle.try_state::<AppState>() {
                 runtime::clear_pid(&state.runtime_dir);
             }
         }
     });
+
+    // 事件循环结束、WebView2 进程退出后清理纯缓存目录（不触碰 Local Storage / Network / Cookies 等登录态）
+    if let Some(webview_root) = desktop::webview_cache::default_webview_dir() {
+        if webview_root.is_dir() {
+            desktop::webview_cache::clean_on_exit(&webview_root);
+        }
+    }
 
     Ok(())
 }

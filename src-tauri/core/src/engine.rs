@@ -11,7 +11,7 @@ use crate::paths::AppPaths;
 use crate::pricing;
 use crate::settings;
 use crate::storage::fts;
-use crate::storage::history::{AggRow, HistoryStore};
+use crate::storage::history::{AggRow, HistoryStore, MaintenanceReport, PruneStats};
 use crate::types::*;
 use crate::util::*;
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,23 @@ struct CatalogMemo {
 
 const NEW_CHAT_NAMES: [&str; 4] = ["新对话", "新会话", "豆包工作", ""];
 const CTX_CACHE_TTL: f64 = 7200.0;
+/// ctx_cache / catalog_cache 落盘防抖（秒）：内存更新后最多每 30 秒写一次盘
+const CACHE_PERSIST_DEBOUNCE_SECS: f64 = 30.0;
+/// catalog_cache 磁盘快照 TTL（秒）
+const CATALOG_CACHE_TTL: f64 = 30.0 * 86400.0;
+/// title_map 条目过期时间（秒），避免长期运行无限增长
+const TITLE_MAP_TTL: f64 = 7.0 * 86400.0;
+/// 写操作空闲超过该时长后触发一次 PASSIVE checkpoint
+const WAL_CHECKPOINT_IDLE_SECS: f64 = 30.0;
+/// prune_samples 最大执行频率：每小时一次
+const PRUNE_SAMPLES_INTERVAL_SECS: f64 = 3600.0;
+/// 自动历史保留策略检查频率：每天一次
+const RETENTION_INTERVAL_SECS: f64 = 86400.0;
+/// 无变化时复用上次快照的时间窗（秒）：避免高频 refresh 重复做全量 DB 聚合
+const SNAPSHOT_REUSE_WINDOW_SECS: f64 = 1.0;
+/// 非强制 refresh 的最小文件指纹检查间隔（秒）：1 秒内的重复调用复用上次指纹
+const FINGERPRINT_MIN_INTERVAL_SECS: f64 = 1.0;
+const PRUNE_HISTORY_BATCH: usize = crate::storage::history::DEFAULT_PRUNE_BATCH;
 
 /// (session_id, agent_id) → 该 Agent 在各模型上的聚合行
 type AgentModelMap = HashMap<(String, String), Vec<(String, AggRow)>>;
@@ -87,6 +104,22 @@ pub struct CoreEngine {
     /// 最近一次实时识别到的桌宠意图（仅在内存中保留，重启不重放）
     last_intent: Option<PetIntentEvent>,
     intent_seq: i64,
+    // ---- 持久化/缓存防抖与后台维护状态 ----
+    shutdown_done: bool,
+    ctx_dirty: bool,
+    catalog_dirty: bool,
+    last_ctx_save_ts: f64,
+    last_catalog_save_ts: f64,
+    last_wal_checkpoint_ts: f64,
+    last_prune_samples_ts: f64,
+    last_retention_ts: f64,
+    /// 各会话最近一次样本时间戳（内存节流，避免每次 refresh 查 samples 表）
+    sample_last: HashMap<String, f64>,
+    /// 上次构建快照时使用的输入键（fingerprint|chat_title|model）与时间
+    last_snap_key: String,
+    last_snap_wall: f64,
+    /// 上次计算文件指纹的时间（用于非强制 refresh 的 1 秒节流）
+    last_fp_check_wall: f64,
 }
 
 impl CoreEngine {
@@ -94,7 +127,9 @@ impl CoreEngine {
         paths.ensure_dirs().map_err(|e| format!("创建数据目录失败: {e}"))?;
         let settings = settings::load_settings(&paths.settings_path);
         let pricing = pricing::load_pricing(&paths.pricing_path);
-        let store = HistoryStore::open(&paths.db_path)?;
+        let limits = FtsLimits::from_chars(settings.fts_content_chars, settings.fts_tool_content_chars);
+        let mut store = HistoryStore::open_with_limits(&paths.db_path, limits)?;
+        let sample_last = store.sample_last_map();
         let ctx_cache: CtxCache = std::fs::read_to_string(&paths.ctx_cache_path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
@@ -108,6 +143,26 @@ impl CoreEngine {
                         catalog.ts = v.get("ts").and_then(|x| x.as_f64());
                         catalog.source = "cache".into();
                     }
+                }
+            }
+        }
+        let wall = now_ts();
+        // catalog 磁盘快照 TTL：过期后不再作为兜底
+        if let Some(ts) = catalog.ts {
+            if wall - ts > CATALOG_CACHE_TTL || wall - ts < -86400.0 {
+                catalog.catalog.clear();
+                catalog.ts = None;
+                catalog.source = "expired".into();
+            }
+        }
+        // 启动时执行一次历史保留策略（history_retention_days=0 表示永不自动删除）
+        let last_retention_ts = wall;
+        if settings.history_retention_days > 0 {
+            let cutoff = wall - settings.history_retention_days as f64 * 86400.0;
+            if let Ok(stats) = store.prune_history(cutoff, PRUNE_HISTORY_BATCH) {
+                if stats.total > 0 {
+                    eprintln!("[dounai] history retention cleaned {} rows (older than {} days)", stats.total, settings.history_retention_days);
+                    let _ = store.checkpoint_passive();
                 }
             }
         }
@@ -126,6 +181,18 @@ impl CoreEngine {
             official: IdbScan::default(),
             last_intent: None,
             intent_seq: 0,
+            shutdown_done: false,
+            ctx_dirty: false,
+            catalog_dirty: false,
+            last_ctx_save_ts: 0.0,
+            last_catalog_save_ts: 0.0,
+            last_wal_checkpoint_ts: 0.0,
+            last_prune_samples_ts: 0.0,
+            last_retention_ts,
+            sample_last,
+            last_snap_key: String::new(),
+            last_snap_wall: 0.0,
+            last_fp_check_wall: 0.0,
         })
     }
 
@@ -135,21 +202,139 @@ impl CoreEngine {
 
     pub fn refresh(&mut self, opts: RefreshOpts) -> SnapshotPayload {
         let now = opts.now.unwrap_or_else(now_ts);
-        let fp = self.compute_fingerprint();
+        if self.shutdown_done {
+            return self.snapshot.clone().unwrap_or_default();
+        }
+        let wall_pre = now_ts();
+        // 非强制 refresh：1 秒内复用上次文件指纹，避免高频调用重复做目录遍历与 stat
+        let fp = if !opts.force
+            && self.snapshot.is_some()
+            && self.last_fp_check_wall > 0.0
+            && (wall_pre - self.last_fp_check_wall).abs() < FINGERPRINT_MIN_INTERVAL_SECS
+        {
+            self.fingerprint.clone()
+        } else {
+            self.last_fp_check_wall = wall_pre;
+            self.compute_fingerprint()
+        };
         // 每次刷新都重新解析当前模型：修改「当前模型覆盖」/ 官方模型 / 偏好后立即生效，无需等文件变化触发重扫
         self.model = self.resolve_model();
         let changed = opts.force || self.snapshot.is_none() || fp != self.fingerprint;
         // 「跟随豆包工作窗口」关闭时忽略窗口标题，始终回退最近活跃会话
         let follow_title = if self.settings.follow_doubao { opts.chat_title.clone() } else { None };
         let chat_title = follow_title.as_deref();
+        // 无文件变化、非强制、输入未变且距上次构建不足 1 秒时，直接复用内存快照，
+        // 避免每次 refresh 都重新做全量 DB 聚合（高频调用/压测时几乎零开销）
+        if !opts.force && !changed && self.snapshot.is_some() {
+            let key = format!("{fp}|{}|{}", chat_title.unwrap_or("\u{0}"), self.model.clone().unwrap_or_default());
+            if key == self.last_snap_key && (now - self.last_snap_wall).abs() < SNAPSHOT_REUSE_WINDOW_SECS {
+                let wall = now_ts();
+                let _ = self.flush_caches(false, wall);
+                if let Some(snap) = &self.snapshot {
+                    return snap.clone();
+                }
+            }
+        }
+        let mut wrote_db = false;
         if changed {
             self.fingerprint = fp;
-            self.scan_all(now, chat_title);
+            wrote_db |= self.scan_all(now, chat_title);
         }
-        self.record_samples(now);
+        // 无文件变化时不写 samples；有变化时也按 sample_interval_secs 节流 + 单事务批量写
+        if changed {
+            wrote_db |= self.record_samples(now);
+        }
+        let wall = now_ts();
+        // samples 清理：每小时最多一次（不再每次 refresh 执行）
+        if self.last_prune_samples_ts == 0.0 || wall - self.last_prune_samples_ts >= PRUNE_SAMPLES_INTERVAL_SECS {
+            let deleted = self.store.prune_samples(now - 3.0 * 86400.0);
+            self.last_prune_samples_ts = wall;
+            if deleted > 0 {
+                wrote_db = true;
+            }
+        }
+        // 历史保留策略：每天最多执行一次（启动时已执行过则从启动时间起算）
+        wrote_db |= self.maybe_run_auto_retention(wall);
         let snap = self.build_snapshot(now, chat_title);
         self.snapshot = Some(snap.clone());
+        self.last_snap_key = format!(
+            "{}|{}|{}",
+            self.fingerprint,
+            chat_title.unwrap_or("\u{0}"),
+            self.model.clone().unwrap_or_default()
+        );
+        self.last_snap_wall = now;
+        let _ = self.flush_caches(false, wall);
+        // 仅在本次确实写过数据库时考虑 checkpoint：WAL 超阈值或写后空闲超过 30s
+        if wrote_db && self.store.wal_bytes() > 0 {
+            let wal = self.store.wal_bytes();
+            if wal >= crate::storage::history::WAL_PASSIVE_THRESHOLD_BYTES || wall - self.last_wal_checkpoint_ts >= WAL_CHECKPOINT_IDLE_SECS {
+                let _ = self.store.checkpoint_passive();
+                self.last_wal_checkpoint_ts = wall;
+            }
+        }
         snap
+    }
+
+    /// 退出清理（幂等）：强制落盘待写缓存 → PRAGMA optimize → wal_checkpoint(TRUNCATE) → 关闭连接。
+    pub fn shutdown(&mut self) {
+        if self.shutdown_done {
+            return;
+        }
+        self.shutdown_done = true;
+        let wall = now_ts();
+        let _ = self.flush_caches(true, wall);
+        self.store.close();
+    }
+
+    pub fn is_shutdown(&self) -> bool {
+        self.shutdown_done
+    }
+
+    fn maybe_run_auto_retention(&mut self, wall: f64) -> bool {
+        let days = self.settings.history_retention_days;
+        if days <= 0 {
+            return false;
+        }
+        if self.last_retention_ts > 0.0 && wall - self.last_retention_ts < RETENTION_INTERVAL_SECS {
+            return false;
+        }
+        self.last_retention_ts = wall;
+        let cutoff = wall - days as f64 * 86400.0;
+        match self.store.prune_history(cutoff, PRUNE_HISTORY_BATCH) {
+            Ok(s) => s.total > 0,
+            Err(e) => {
+                eprintln!("[dounai] auto history retention failed: {e}");
+                false
+            }
+        }
+    }
+
+    /// 显式清理 N 天前历史数据（days 必须 > 0；0 表示不自动清理）。按 1000 行/批小事务删除。
+    pub fn prune_history_before(&mut self, days: i64, now: f64) -> Result<PruneStats, String> {
+        if days <= 0 {
+            return Err("days 必须大于 0（0 表示不自动清理历史）".into());
+        }
+        let cutoff = now - days as f64 * 86400.0;
+        let stats = self.store.prune_history(cutoff, PRUNE_HISTORY_BATCH)?;
+        if stats.total > 0 {
+            let _ = self.store.checkpoint_passive();
+        }
+        Ok(stats)
+    }
+
+    /// 按当前 settings.history_retention_days 执行一次清理（0 时返回空统计）
+    pub fn run_history_retention(&mut self, now: f64) -> Result<PruneStats, String> {
+        let days = self.settings.history_retention_days;
+        if days <= 0 {
+            return Ok(PruneStats { cutoff_ts: 0.0, ..Default::default() });
+        }
+        self.prune_history_before(days, now)
+    }
+
+    /// 按需维护：VACUUM / PRAGMA optimize / FTS optimize（不在启动时自动 VACUUM）
+    pub fn maintenance(&mut self, vacuum: bool, optimize: bool, fts_optimize: bool) -> Result<MaintenanceReport, String> {
+        self.store.maintenance(vacuum, optimize, fts_optimize)
     }
 
     pub fn last_snapshot(&self) -> Option<&SnapshotPayload> {
@@ -167,16 +352,40 @@ impl CoreEngine {
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
         let mut h = DefaultHasher::new();
-        // sessions / trajectory mtimes
-        for (sid, aid) in sessions::discover_agents(&self.paths.sessions_dir) {
-            let traj = self.paths.sessions_dir.join(&sid).join("agents").join(&aid).join("system").join("trajectory.jsonl");
+        // sessions / trajectory 元数据指纹：直接用 read_dir 的 DirEntry::metadata（Windows 上由目录枚举直接给出，无额外打开文件）
+        let mut traj_dirs: Vec<(String, String, std::path::PathBuf)> = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&self.paths.sessions_dir) {
+            for se in rd.filter_map(|e| e.ok()) {
+                if !se.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                    continue;
+                }
+                let sid = se.file_name().to_string_lossy().to_string();
+                let agents_root = se.path().join("agents");
+                let Ok(rd2) = std::fs::read_dir(&agents_root) else { continue };
+                for ae in rd2.filter_map(|e| e.ok()) {
+                    if !ae.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                        continue;
+                    }
+                    let aid = ae.file_name().to_string_lossy().to_string();
+                    traj_dirs.push((sid.clone(), aid, ae.path().join("system")));
+                }
+            }
+        }
+        traj_dirs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        for (sid, aid, sys_dir) in &traj_dirs {
             sid.hash(&mut h);
             aid.hash(&mut h);
-            if let Ok(m) = std::fs::metadata(&traj) {
-                m.len().hash(&mut h);
-                if let Ok(t) = m.modified() {
-                    if let Ok(d) = t.duration_since(std::time::UNIX_EPOCH) {
-                        (d.as_nanos() as u64).hash(&mut h);
+            if let Ok(rd) = std::fs::read_dir(sys_dir) {
+                for e in rd.filter_map(|e| e.ok()) {
+                    if e.file_name().to_string_lossy().eq_ignore_ascii_case("trajectory.jsonl") {
+                        if let Ok(m) = e.metadata() {
+                            m.len().hash(&mut h);
+                            if let Ok(t) = m.modified() {
+                                if let Ok(d) = t.duration_since(std::time::UNIX_EPOCH) {
+                                    (d.as_nanos() as u64).hash(&mut h);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -185,12 +394,11 @@ impl CoreEngine {
         if let Ok(rd) = std::fs::read_dir(&self.paths.chat_idb_dir) {
             let mut items: Vec<(String, u64, u64)> = rd
                 .filter_map(|e| e.ok())
-                .map(|e| e.path())
-                .filter(|p| p.is_file())
-                .filter_map(|p| {
-                    let m = std::fs::metadata(&p).ok()?;
+                .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+                .filter_map(|e| {
+                    let m = e.metadata().ok()?;
                     let t = m.modified().ok().and_then(|x| x.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as u64).unwrap_or(0);
-                    Some((p.file_name()?.to_string_lossy().to_string(), m.len(), t))
+                    Some((e.file_name().to_string_lossy().to_string(), m.len(), t))
                 })
                 .collect();
             items.sort();
@@ -208,14 +416,42 @@ impl CoreEngine {
         format!("{:x}", h.finish())
     }
 
-    fn save_ctx_cache(&self) {
-        if let Ok(raw) = serde_json::to_string_pretty(&self.ctx_cache) {
-            let _ = std::fs::write(&self.paths.ctx_cache_path, raw);
-        }
+    /// 标记 ctx_cache 变化，由 flush_caches 按 TTL/防抖原子落盘
+    fn mark_ctx_dirty(&mut self) {
+        self.ctx_dirty = true;
     }
 
-    fn scan_all(&mut self, now: f64, chat_title: Option<&str>) {
-        // 1) IndexedDB 扫描（带文件级 mtime 缓存）
+    /// 按防抖间隔（force=true 时立即）把脏的 ctx_cache / catalog_cache 原子写入磁盘
+    fn flush_caches(&mut self, force: bool, wall: f64) -> bool {
+        let mut wrote = false;
+        if self.ctx_dirty
+            && (force || self.last_ctx_save_ts == 0.0 || wall - self.last_ctx_save_ts >= CACHE_PERSIST_DEBOUNCE_SECS)
+        {
+            if let Ok(raw) = serde_json::to_string_pretty(&self.ctx_cache) {
+                if atomic_write_str(&self.paths.ctx_cache_path, &raw).is_ok() {
+                    self.ctx_dirty = false;
+                    self.last_ctx_save_ts = wall;
+                    wrote = true;
+                }
+            }
+        }
+        if self.catalog_dirty
+            && (force || self.last_catalog_save_ts == 0.0 || wall - self.last_catalog_save_ts >= CACHE_PERSIST_DEBOUNCE_SECS)
+        {
+            let body = serde_json::json!({ "ts": self.catalog.ts, "catalog": self.catalog.catalog });
+            if let Ok(raw) = serde_json::to_string_pretty(&body) {
+                if atomic_write_str(&self.paths.catalog_cache_path, &raw).is_ok() {
+                    self.catalog_dirty = false;
+                    self.last_catalog_save_ts = wall;
+                    wrote = true;
+                }
+            }
+        }
+        wrote
+    }
+
+    fn scan_all(&mut self, now: f64, chat_title: Option<&str>) -> bool {
+        let mut wrote_db = false;
         let idb_res = self.idb_scanner.scan(&self.paths.chat_idb_dir);
         let mut ctx_dirty = false;
         if let Some(cw) = &idb_res.context_window {
@@ -252,13 +488,26 @@ impl CoreEngine {
         for (sid, aid) in discovered {
             let prev = self.store.load_state(&sid, &aid);
             let limit = self.settings.context_limit;
-            let Some(scan) = sessions::scan_agent(&self.paths.sessions_dir, &sid, &aid, limit, prev.as_ref(), now, model.as_deref()) else { continue };
+            let fts_limits = FtsLimits::from_chars(self.settings.fts_content_chars, self.settings.fts_tool_content_chars);
+            let Some(scan) = sessions::scan_agent_with_limits(
+                &self.paths.sessions_dir,
+                &sid,
+                &aid,
+                limit,
+                prev.as_ref(),
+                now,
+                model.as_deref(),
+                fts_limits,
+            ) else {
+                continue;
+            };
             let need_commit = scan.state_changed || scan.cleared_turns || prev.is_none() || !scan.new_turns.is_empty() || !scan.new_messages.is_empty() || scan.compact.is_some();
             if need_commit {
-                if let Err(e) = self.store.commit_scan(&sid, &aid, &scan, now) {
-                    eprintln!("[dounai] commit_scan({sid}/{aid}) failed: {e}");
+                // commit_scan 已把 agent_state 与数据放在同一事务里；失败则不推进偏移量，下次重扫
+                match self.store.commit_scan(&sid, &aid, &scan, now) {
+                    Ok(()) => wrote_db = true,
+                    Err(e) => eprintln!("[dounai] commit_scan({sid}/{aid}) failed: {e}"),
                 }
-                let _ = self.store.save_state(&sid, &aid, &scan.state, now);
             }
             let mut summary = AgentSummary {
                 session_id: sid.clone(),
@@ -274,7 +523,9 @@ impl CoreEngine {
             };
             // 成本在 build 时计算，这里只做占位写入
             summary.cost_cny = 0.0;
-            let _ = self.store.upsert_agent(&summary);
+            if self.store.upsert_agent_if_changed(&summary).unwrap_or(false) {
+                wrote_db = true;
+            }
             for ev in scan.intents.iter() {
                 intent_candidates.push((sid.clone(), aid.clone(), ev.clone()));
             }
@@ -320,7 +571,7 @@ impl CoreEngine {
             }
         }
 
-        // 5) title_map：窗口标题 → conversation_id
+        // 5) title_map：窗口标题 → conversation_id（并清理过期条目，避免无限增长）
         if let Some(title) = chat_title {
             if !NEW_CHAT_NAMES.contains(&title) {
                 let need = match self.ctx_cache.title_map.get(title) {
@@ -335,9 +586,17 @@ impl CoreEngine {
                 }
             }
         }
-        if ctx_dirty {
-            self.save_ctx_cache();
+        if !self.ctx_cache.title_map.is_empty() {
+            let before = self.ctx_cache.title_map.len();
+            self.ctx_cache.title_map.retain(|_, ent| now - ent.ts <= TITLE_MAP_TTL);
+            if self.ctx_cache.title_map.len() != before {
+                ctx_dirty = true;
+            }
         }
+        if ctx_dirty {
+            self.mark_ctx_dirty();
+        }
+        wrote_db
     }
 
     fn refresh_catalog(&mut self, now: f64) {
@@ -356,15 +615,17 @@ impl CoreEngine {
             let changed = live != self.catalog.catalog;
             self.catalog = CatalogMemo { mtime, ts: Some(now), catalog: live, source: "live".into() };
             if changed {
-                let body = serde_json::json!({ "ts": now, "catalog": self.catalog.catalog });
-                if let Ok(raw) = serde_json::to_string_pretty(&body) {
-                    let _ = std::fs::write(&self.paths.catalog_cache_path, raw);
-                }
+                // 防抖 + 原子写，由 flush_caches 落盘
+                self.catalog_dirty = true;
             }
         } else if self.catalog.catalog.is_empty() {
             self.catalog.source = "none".into();
+        } else if self.catalog.ts.map(|t| now - t > CATALOG_CACHE_TTL).unwrap_or(false) {
+            // 磁盘快照过期且实时读取不可用：按 TTL 失效
+            self.catalog = CatalogMemo::default();
+            self.catalog.source = "expired".into();
         }
-        // 若 live 为空但已有磁盘快照，则保持缓存（source=cache）
+        // 若 live 为空但已有未过期的磁盘快照，则保持缓存（source=cache）
     }
 
     fn resolve_model(&self) -> Option<String> {
@@ -410,7 +671,10 @@ impl CoreEngine {
         None
     }
 
-    fn record_samples(&mut self, now: f64) {
+    fn record_samples(&mut self, now: f64) -> bool {
+        if self.agents.is_empty() {
+            return false;
+        }
         // 按会话聚合：billed_input / out_tokens
         let mut by_session: BTreeMap<String, (i64, i64)> = BTreeMap::new();
         for a in &self.agents {
@@ -418,10 +682,31 @@ impl CoreEngine {
             e.0 += a.billed_input_tokens;
             e.1 += a.model_out_tokens;
         }
+        let interval = self.settings.sample_interval_secs.max(1) as f64;
+        let mut due: Vec<(String, i64, i64)> = Vec::new();
         for (sid, (inp, out)) in by_session {
-            let _ = self.store.record_sample(&sid, inp, out, now);
+            if let Some(&last) = self.sample_last.get(&sid) {
+                if last > 0.0 && now - last < interval {
+                    continue;
+                }
+            }
+            due.push((sid, inp, out));
         }
-        self.store.prune_samples(now - 3.0 * 86400.0);
+        if due.is_empty() {
+            return false;
+        }
+        match self.store.record_samples_batch(&due, now, interval) {
+            Ok(n) => {
+                for (sid, _, _) in &due {
+                    self.sample_last.insert(sid.clone(), now);
+                }
+                n > 0
+            }
+            Err(e) => {
+                eprintln!("[dounai] record_samples failed: {e}");
+                false
+            }
+        }
     }
 
     fn ctx<'a>(&'a self, model: Option<&'a str>) -> BillingCtx<'a> {
@@ -902,7 +1187,7 @@ impl CoreEngine {
             s.active = target_sid.as_deref() == Some(s.session.as_str());
         }
         if cache_dirty {
-            self.save_ctx_cache();
+            self.mark_ctx_dirty();
         }
 
         // ---- 当前会话 payload / 上下文视图 ----
@@ -1657,12 +1942,14 @@ pub fn tokens_cost(ctx: &BillingCtx, in_tok: i64, out_tok: i64) -> f64 {
 pub mod tests {
     use super::*;
 
-    pub fn make_fixture(tag: &str) -> (AppPaths, std::path::PathBuf) {
-        let root = std::env::temp_dir().join(format!("dounai_engine_{}_{}", tag, std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let data = root.join("data");
-        let sessions = root.join("sessions");
-        let idb = root.join("idb");
+    pub fn make_fixture(tag: &str) -> (AppPaths, tempfile::TempDir) {
+        let root = tempfile::Builder::new()
+            .prefix(&format!("dounai_engine_{tag}_"))
+            .tempdir()
+            .unwrap();
+        let data = root.path().join("data");
+        let sessions = root.path().join("sessions");
+        let idb = root.path().join("idb");
         std::fs::create_dir_all(&sessions).unwrap();
         std::fs::create_dir_all(&idb).unwrap();
         std::fs::create_dir_all(&data).unwrap();
@@ -1715,7 +2002,7 @@ pub mod tests {
 
         let mut paths = AppPaths::with_dirs(&data, &sessions);
         paths.set_idb_dir(&idb);
-        paths.set_prefs_file(root.join("Preferences.json"));
+        paths.set_prefs_file(root.path().join("Preferences.json"));
         // prefs with model catalog
         let prefs_raw = r#"{
   "saman": {
@@ -1754,7 +2041,7 @@ pub mod tests {
 
     #[test]
     fn full_pipeline_end_to_end() {
-        let (paths, root) = make_fixture("e2e");
+        let (paths, _root) = make_fixture("e2e");
         let mut eng = CoreEngine::open(paths.clone()).unwrap();
         // 设置已知时间戳：先以"现在"刷新
         let now = now_ts();
@@ -1862,12 +2149,11 @@ pub mod tests {
         let snap2 = eng.refresh(RefreshOpts { force: false, now: Some(now + 10.0), chat_title: None });
         assert_eq!(snap2.totals.sessions, 2);
 
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn pinned_and_chat_title_active_session() {
-        let (paths, root) = make_fixture("pinned");
+        let (paths, _root) = make_fixture("pinned");
         let mut eng = CoreEngine::open(paths.clone()).unwrap();
         let now = now_ts();
         eng.refresh(RefreshOpts { force: true, now: Some(now), chat_title: None });
@@ -1887,12 +2173,11 @@ pub mod tests {
         let snap3 = eng.refresh(RefreshOpts { force: false, now: Some(now + 3.0), chat_title: Some("某个还没落盘的会话".into()) });
         assert_eq!(snap3.active.source, "latest");
         assert!(snap3.active.session.is_some());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn project_ledger_groups_sessions_by_dominant_folder() {
-        let (paths, root) = make_fixture("ledger");
+        let (paths, _root) = make_fixture("ledger");
         let s1_traj = [
             r#"{"role":"user","content":"开发 Alpha 项目"}"#,
             r#"{"role":"assistant","content":"读取 Alpha 入口","tool_calls":[{"id":"t1","type":"function","function":{"name":"Read","arguments":{"path":"E:\\Work\\Alpha\\src\\main.rs"}}}]}"#,
@@ -1930,14 +2215,13 @@ pub mod tests {
         assert_eq!(alpha.top_tool_calls, 3);
         // 不应出现把 s1 归到 Beta（s1 只是顺手改了一次 Beta）
         assert!(!rows.iter().any(|r| r.project == "E:\\Work\\Beta"));
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// P0 回归：同一会话混用多个模型 + 子智能体时，日期/本月/会话/项目/逐轮全部按「真实行模型」计费；
     /// 切换当前模型不会改写历史总额；会话花费包含子智能体；按对话比价独立于今日模型。
     #[test]
     fn cross_model_billing_is_stable_and_includes_subagents() {
-        let (paths, root) = make_fixture("xmodel");
+        let (paths, _root) = make_fixture("xmodel");
         let mut eng = CoreEngine::open(paths.clone()).unwrap();
         let now = now_ts();
         eng.refresh(RefreshOpts { force: true, now: Some(now), chat_title: None });
@@ -2024,6 +2308,129 @@ pub mod tests {
         assert!((c_pro.cost_cny / c_flash.cost_cny - 65.0).abs() < 0.5, "pro={} flash={}", c_pro.cost_cny, c_flash.cost_cny);
         // 空范围 → 空结果（前端显示「暂无可试算数据」而不是 20 个 ¥0.00）
         assert!(eng.simulate_model_costs_scoped(Some("no-such-session"), None).is_empty());
-        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn refresh_without_file_changes_writes_nothing_to_db() {
+        let (paths, _root) = make_fixture("nochange");
+        let mut eng = CoreEngine::open(paths.clone()).unwrap();
+        let now = now_ts();
+        eng.refresh(RefreshOpts { force: true, now: Some(now), chat_title: None });
+        let changes0 = eng.store.conn.total_changes();
+        let samples0: i64 = eng.store.conn.query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0)).unwrap();
+        let ctx_raw0 = std::fs::read_to_string(&paths.ctx_cache_path).unwrap_or_default();
+        let catalog_raw0 = std::fs::read_to_string(&paths.catalog_cache_path).unwrap_or_default();
+        // 没有文件变化：即使过了采样间隔（120s），也不应写 samples / 开写事务
+        let _ = eng.refresh(RefreshOpts { force: false, now: Some(now + 10.0), chat_title: None });
+        let _ = eng.refresh(RefreshOpts { force: false, now: Some(now + 120.0), chat_title: None });
+        let changes1 = eng.store.conn.total_changes();
+        let samples1: i64 = eng.store.conn.query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0)).unwrap();
+        assert_eq!(changes1, changes0, "no-change refresh must not modify SQLite rows");
+        assert_eq!(samples1, samples0, "no-change refresh must not write samples");
+        assert_eq!(std::fs::read_to_string(&paths.ctx_cache_path).unwrap_or_default(), ctx_raw0);
+        assert_eq!(std::fs::read_to_string(&paths.catalog_cache_path).unwrap_or_default(), catalog_raw0);
+    }
+
+    #[test]
+    fn shutdown_flushes_dirty_cache_and_cleans_wal_and_shm() {
+        let (paths, _root) = make_fixture("shutdown");
+        let mut eng = CoreEngine::open(paths.clone()).unwrap();
+        let now = now_ts();
+        eng.refresh(RefreshOpts { force: true, now: Some(now), chat_title: None });
+        assert!(eng.store.wal_bytes() > 0, "writes should produce WAL frames");
+        // 先做一次即时的 ctx_cache 写盘，建立 30s 防抖基线
+        eng.mark_ctx_dirty();
+        assert!(eng.flush_caches(true, now_ts()));
+        // 模拟 ctx_cache 更新（处于 30s 防抖期内，不立即落盘）
+        eng.ctx_cache.model = Some("Shutdown Flush Model".into());
+        eng.mark_ctx_dirty();
+        let _ = eng.refresh(RefreshOpts { force: false, now: Some(now + 1.0), chat_title: None });
+        let before = std::fs::read_to_string(&paths.ctx_cache_path).unwrap_or_default();
+        assert!(!before.contains("Shutdown Flush Model"), "debounced cache should not be flushed within 30s");
+        eng.shutdown();
+        assert!(eng.is_shutdown());
+        let after = std::fs::read_to_string(&paths.ctx_cache_path).unwrap_or_default();
+        assert!(after.contains("Shutdown Flush Model"), "shutdown must force-flush pending cache");
+        // -wal ≤ 1MB（TRUNCATE 后为 0 或已删除），-shm 不再残留
+        assert!(eng.store.wal_bytes() <= 1024 * 1024);
+        let db: &Path = &paths.db_path;
+        let mut shm = db.as_os_str().to_os_string();
+        shm.push("-shm");
+        assert!(!Path::new(&shm).exists(), "-shm should not remain after shutdown");
+        // shutdown 幂等
+        eng.shutdown();
+    }
+
+    #[test]
+    fn history_retention_command_and_zero_never_deletes_automatically() {
+        let (paths, _root) = make_fixture("retention");
+        let mut eng = CoreEngine::open(paths.clone()).unwrap();
+        let now = now_ts();
+        eng.refresh(RefreshOpts { force: true, now: Some(now), chat_title: None });
+        let old_ts = now - 100.0 * 86400.0;
+        {
+            let tx = eng.store.conn.transaction().unwrap();
+            fts::insert_messages(
+                &tx,
+                &[
+                    FtsMessage {
+                        session_id: "s-old".into(),
+                        agent_id: "a".into(),
+                        turn_seq: 1,
+                        role: "user".into(),
+                        tools: String::new(),
+                        content: "非常久远的历史关键词甲".into(),
+                        ts: old_ts,
+                    },
+                    FtsMessage {
+                        session_id: "s-new".into(),
+                        agent_id: "a".into(),
+                        turn_seq: 1,
+                        role: "user".into(),
+                        tools: String::new(),
+                        content: "最近保留的历史关键词乙".into(),
+                        ts: now,
+                    },
+                ],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO turns_v2(session_id,agent,seq,ts,in_tok,out_tok,tool_list,summary,flags) VALUES ('s-old','a',1,?1,10,5,'[]','','[]'), ('s-new','a',1,?2,10,5,'[]','','[]')",
+                rusqlite::params![old_ts, now],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO anomaly_events(session_id,agent_id,turn_seq,ts,kind,severity,summary) VALUES ('s-old','a',1,?1,'k','low','old'), ('s-new','a',1,?2,'k','low','new')",
+                rusqlite::params![old_ts, now],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        // history_retention_days=0：自动策略不删
+        eng.save_settings(&serde_json::json!({"history_retention_days": 0})).unwrap();
+        let auto = eng.run_history_retention(now).unwrap();
+        assert_eq!(auto.total, 0);
+        assert_eq!(eng.search_history("非常久远的历史关键词甲", None, Some(10)).len(), 1);
+        // days<=0 显式清理报错
+        assert!(eng.prune_history_before(0, now).is_err());
+        // 显式清理 30 天前：旧数据删除、FTS 同步、新数据保留
+        let stats = eng.prune_history_before(30, now).unwrap();
+        assert_eq!(stats.messages, 1);
+        assert_eq!(stats.turns_v2, 1);
+        assert_eq!(stats.anomaly_events, 1);
+        assert_eq!(stats.total, 3);
+        assert!(eng.search_history("非常久远的历史关键词甲", None, Some(10)).is_empty());
+        assert_eq!(eng.search_history("最近保留的历史关键词乙", None, Some(10)).len(), 1);
+        let fts_n: i64 = eng.store.conn.query_row("SELECT COUNT(*) FROM messages_fts", [], |r| r.get(0)).unwrap();
+        let msg_n: i64 = eng.store.conn.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0)).unwrap();
+        assert_eq!(fts_n, msg_n);
+        // 按需维护命令
+        let rep = eng.maintenance(false, true, true).unwrap();
+        assert!(rep.optimize && rep.fts_optimize && !rep.vacuum);
+        // 配置项持久化
+        eng.save_settings(&serde_json::json!({"history_retention_days": 60, "sample_interval_secs": 60})).unwrap();
+        let saved = settings::load_settings(&paths.settings_path);
+        assert_eq!(saved.history_retention_days, 60);
+        assert_eq!(saved.sample_interval_secs, 60);
     }
 }

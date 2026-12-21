@@ -10,25 +10,42 @@ use tauri_plugin_notification::NotificationExt;
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let open_panel = MenuItem::with_id(app, "open_panel", "打开主面板", true, None::<&str>)?;
     let open_dash = MenuItem::with_id(app, "open_dashboard", "打开宽屏分析台", true, None::<&str>)?;
+    // 主级：桌宠窗口形态；次级：仅作用于对应窗口的走动模式
     let pet = MenuItem::with_id(app, "mode_pet", "桌宠 · 全屏舞台", true, None::<&str>)?;
     let pet_corner = MenuItem::with_id(app, "mode_pet_corner", "桌宠 · 角落小窗", true, None::<&str>)?;
+    let pet_mode_free = MenuItem::with_id(app, "pet_stage_free", "全屏舞台模式：自由漫步", true, None::<&str>)?;
+    let pet_mode_perch = MenuItem::with_id(app, "pet_stage_perch", "全屏舞台模式：停靠豆包顶栏", true, None::<&str>)?;
+    let pet_mode_quiet = MenuItem::with_id(app, "pet_stage_quiet", "全屏舞台模式：安静陪伴", true, None::<&str>)?;
+    let pet_roam = MenuItem::with_id(app, "toggle_pet_roam", "角落小窗自动漫步", true, None::<&str>)?;
     let pet_through = MenuItem::with_id(app, "toggle_pet_through", "切换桌宠穿透（Alt+Shift+W）", true, None::<&str>)?;
-    let pet_roam = MenuItem::with_id(app, "toggle_pet_roam", "切换角落桌宠自动漫步", true, None::<&str>)?;
     let pet_mute = MenuItem::with_id(app, "toggle_pet_mute", "切换桌宠静音", true, None::<&str>)?;
-    // 桌宠舞台模式三选一（写入 settings.pet_stage_mode，与设置页「桌宠模式」同步）
-    let pet_mode_free = MenuItem::with_id(app, "pet_stage_free", "桌宠模式：自由漫步", true, None::<&str>)?;
-    let pet_mode_perch = MenuItem::with_id(app, "pet_stage_perch", "桌宠模式：停靠豆包顶栏", true, None::<&str>)?;
-    let pet_mode_quiet = MenuItem::with_id(app, "pet_stage_quiet", "桌宠模式：安静陪伴", true, None::<&str>)?;
     let theme = MenuItem::with_id(app, "cycle_theme", "切换主题（暖瓷 / 冰瓷 / 暗曜）", true, None::<&str>)?;
     let pill = MenuItem::with_id(app, "mode_pill", "胶囊形态", true, None::<&str>)?;
     let dock = MenuItem::with_id(app, "mode_dock", "边缘光刃", true, None::<&str>)?;
+    let sep_open = PredefinedMenuItem::separator(app)?;
+    let sep_pet = PredefinedMenuItem::separator(app)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "退出 dounai Powertools", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
-            &open_panel, &open_dash, &pet, &pet_corner, &pet_through, &pet_roam, &pet_mute, &pet_mode_free, &pet_mode_perch, &pet_mode_quiet, &theme, &pill, &dock,
-            &sep, &quit,
+            &open_panel,
+            &open_dash,
+            &sep_open,
+            &pet,
+            &pet_corner,
+            &pet_mode_free,
+            &pet_mode_perch,
+            &pet_mode_quiet,
+            &pet_roam,
+            &sep_pet,
+            &pet_through,
+            &pet_mute,
+            &theme,
+            &pill,
+            &dock,
+            &sep,
+            &quit,
         ],
     )?;
 
@@ -44,10 +61,10 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
                 let _ = windows::set_mode(app, "dashboard");
             }
             "mode_pet" => {
-                let _ = windows::set_mode(app, "pet");
+                let _ = crate::desktop::set_pet_window_mode(app, "stage");
             }
             "mode_pet_corner" => {
-                let _ = windows::set_mode(app, "pet_corner");
+                let _ = crate::desktop::set_pet_window_mode(app, "corner");
             }
             "toggle_pet_through" => {
                 let _ = crate::desktop::toggle_pet_click_through(app);
@@ -77,7 +94,8 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
                 let _ = windows::set_mode(app, "dock");
             }
             "quit" => {
-                app.exit(0);
+                // 先异步走 Engine::shutdown（停 watcher/后台线程 → checkpoint(TRUNCATE) → 关库），再退出
+                crate::desktop::shutdown_and_exit(app);
             }
             _ => {}
         })

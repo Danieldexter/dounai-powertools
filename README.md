@@ -14,7 +14,14 @@
 
 > 截图使用内置演示数据（`?demo=1`），不代表真实账号用量。
 
-## 近期更新（v2.2.2）
+## 近期更新（v2.3.0）
+
+- **性能与缓存优化**：SQLite 增加 `journal_size_limit` / `wal_autocheckpoint` 与退出时 `wal_checkpoint(TRUNCATE)`，新增 Engine/Storage 显式 `shutdown()`（托盘退出、随豆包退出都先停 watcher/后台线程再 checkpoint 关库，退出后 `-wal` 为 0、`-shm` 清理）；settings / pricing / 窗口几何改为原子写，`ctx_cache` / `catalog_cache` 增加内存缓存与防抖；空闲 10 分钟 CPU 时间下降约 64%，磁盘写入量下降约 72%；1 万次无变化 refresh 压测由约 712 秒降至约 1 秒。
+- **FTS5 去重与历史保留**：`messages_fts` 迁移为 external content（`content='messages'`，user_version 4→5，迁移前自动备份为 `history_v4_fts_backup.db`，支持回滚），消除约 14.8 MB 正文重复并显著缩小 `history.db`；`MAX_FTS_CONTENT` 变为可配置（默认 2000 字符 / 工具结果 800 字符）；新增 `history_retention_days`（默认 90 天，0 = 不自动删除）与分批清理，新增按需维护命令（VACUUM / PRAGMA optimize / FTS optimize）；WebView2 纯缓存目录（Code Cache / GPUCache 等白名单）在退出或超阈值时清理，不触碰登录态。
+- **随豆包工作静默切换**：移除豆包工作最小化 / 恢复 / 启动 / 退出时的系统通知弹窗（仅保留预算超限与死循环告警通知）；收起 / 恢复悬浮窗行为保持不变。
+- **桌宠设置层级理清**：设置页新增「桌宠窗口：全屏舞台 / 角落小窗」主选项（与托盘、命令面板共用持久化状态）；选全屏舞台时只显示「全屏舞台模式：自由漫步 / 停靠顶栏 / 安静陪伴」，选角落小窗时只显示「角落小窗自动漫步」；托盘菜单与命令面板同步分组、重命名。
+
+## 往期更新（v2.2.2）
 
 - **停靠顶栏可见性修复**：豆包工作窗口最大化 / 贴近屏幕上沿时，桌宠脚底下限改为整只高度（`PET_BOX_H × 缩放 + 4px`），不再被屏幕上沿裁掉大半只；窗口悬空时仍按真实顶边站立。
 - **全屏应用真正隐藏桌宠**：前台是盖满整屏的全屏应用或截图工具时，舞台改为 `ShowWindow(SW_HIDE)` 真隐藏（旧做法只取消置顶，`HWND_NOTOPMOST` 仍排在所有非置顶窗口之上，浏览器 F11 等非置顶全屏仍会被桌宠盖住）；离开全屏后自动恢复显示与置顶。

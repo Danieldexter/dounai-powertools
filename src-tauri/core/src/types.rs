@@ -169,6 +169,9 @@ pub struct UserSettings {
     /// 桌宠本地意图互动（夸奖 / 感谢 / 道歉 等触发桌宠表情）
     #[serde(default = "default_true")]
     pub pet_intent_enabled: bool,
+    /// 桌宠窗口形态：stage（全屏舞台）| corner（角落小窗）
+    #[serde(default = "default_pet_window_mode")]
+    pub pet_window_mode: String,
     /// 桌宠舞台模式：free（自由漫步）| perch（停靠豆包顶栏）| quiet（安静陪伴）
     #[serde(default = "default_pet_stage_mode")]
     pub pet_stage_mode: String,
@@ -190,6 +193,34 @@ pub struct UserSettings {
     pub context_limit: i64,
     /// 桌宠 / 胶囊所在显示器（"primary" 或显示器 name）
     pub display: String,
+    /// 历史保留天数（0 = 永不自动删除；默认 90）
+    #[serde(default = "default_history_retention_days")]
+    pub history_retention_days: i64,
+    /// samples 采样最小间隔（秒；默认 45，可配置 15–3600）
+    #[serde(default = "default_sample_interval_secs")]
+    pub sample_interval_secs: i64,
+    /// FTS 索引正文上限（字符，普通消息；默认 2000）
+    #[serde(default = "default_fts_content_chars")]
+    pub fts_content_chars: i64,
+    /// FTS 索引正文上限（字符，tool 结果；默认 800）
+    #[serde(default = "default_fts_tool_content_chars")]
+    pub fts_tool_content_chars: i64,
+}
+
+fn default_history_retention_days() -> i64 {
+    90
+}
+
+fn default_sample_interval_secs() -> i64 {
+    45
+}
+
+fn default_fts_content_chars() -> i64 {
+    2000
+}
+
+fn default_fts_tool_content_chars() -> i64 {
+    800
 }
 
 fn default_plan_quota_points() -> f64 {
@@ -232,6 +263,7 @@ impl Default for UserSettings {
             pet_click_open: true,
             pet_muted: false,
             pet_intent_enabled: true,
+            pet_window_mode: default_pet_window_mode(),
             pet_stage_mode: default_pet_stage_mode(),
             pet_scale: default_pet_scale(),
             always_on_top: true,
@@ -243,6 +275,10 @@ impl Default for UserSettings {
             dock_edge: "right".into(),
             context_limit: 300000,
             display: "primary".into(),
+            history_retention_days: default_history_retention_days(),
+            sample_interval_secs: default_sample_interval_secs(),
+            fts_content_chars: default_fts_content_chars(),
+            fts_tool_content_chars: default_fts_tool_content_chars(),
         }
     }
 }
@@ -605,6 +641,39 @@ pub struct FtsMessage {
     pub role: String,
     pub tools: String,
     pub content: String,
+    /// 消息时间戳（unix 秒，用于历史保留策略按天清理；0 = 未知/永不自动清理）
+    #[serde(default)]
+    pub ts: f64,
+}
+
+/// FTS 索引正文截断上限（字符）：普通消息默认 2000，tool 结果默认 800，均可通过设置调整。
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FtsLimits {
+    pub msg_chars: usize,
+    pub tool_chars: usize,
+}
+
+impl Default for FtsLimits {
+    fn default() -> Self {
+        Self { msg_chars: 2000, tool_chars: 800 }
+    }
+}
+
+impl FtsLimits {
+    pub fn from_chars(msg: i64, tool: i64) -> Self {
+        Self {
+            msg_chars: msg.clamp(200, 8000) as usize,
+            tool_chars: tool.clamp(100, 8000) as usize,
+        }
+    }
+
+    pub fn cap_for(&self, role: &str) -> usize {
+        if role == "tool" {
+            self.tool_chars
+        } else {
+            self.msg_chars
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -764,6 +833,10 @@ impl Default for MdExportOptions {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_pet_window_mode() -> String {
+    "stage".into()
 }
 
 fn default_pet_stage_mode() -> String {

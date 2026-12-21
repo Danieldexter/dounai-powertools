@@ -80,7 +80,6 @@ pub struct AgentScan {
     pub intents: Vec<PetIntentEvent>,
 }
 
-const MAX_FTS_CONTENT: usize = 8000;
 const MAX_TIMELINE: usize = 40;
 const MAX_TOP_ITEMS: usize = 40;
 const MAX_STEPS: usize = 420;
@@ -135,10 +134,11 @@ fn extract_cache_tokens(msg: &Value) -> Option<i64> {
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        return s.to_string();
+    // 单趟扫描找到第 max_chars 个字符的字节边界，避免 chars().count() + take 两趟遍历长文本
+    match s.char_indices().nth(max_chars) {
+        Some((idx, _)) => s[..idx].to_string(),
+        None => s.to_string(),
     }
-    s.chars().take(max_chars).collect()
 }
 
 fn bump_counter(counter: &mut Vec<(String, i64)>, name: &str) {
@@ -368,6 +368,29 @@ pub fn scan_agent(
     now: f64,
     default_model: Option<&str>,
 ) -> Option<AgentScan> {
+    scan_agent_with_limits(
+        sessions_dir,
+        session_id,
+        agent_id,
+        context_limit,
+        prev,
+        now,
+        default_model,
+        FtsLimits::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn scan_agent_with_limits(
+    sessions_dir: &Path,
+    session_id: &str,
+    agent_id: &str,
+    context_limit: i64,
+    prev: Option<&AgentState>,
+    now: f64,
+    default_model: Option<&str>,
+    fts_limits: FtsLimits,
+) -> Option<AgentScan> {
     let agent_dir = sessions_dir.join(session_id).join("agents").join(agent_id);
     let sys_dir = agent_dir.join("system");
     let traj = sys_dir.join("trajectory.jsonl");
@@ -452,6 +475,7 @@ pub fn scan_agent(
                             mtime,
                             backfill,
                             default_model,
+                            fts_limits,
                             &mut new_turns,
                             &mut new_messages,
                             &mut intents,
@@ -627,6 +651,7 @@ fn parse_chunk(
     mtime: f64,
     backfill: bool,
     default_model: Option<&str>,
+    fts_limits: FtsLimits,
     new_turns: &mut Vec<NewTurn>,
     new_messages: &mut Vec<FtsMessage>,
     intents: &mut Vec<PetIntentEvent>,
@@ -916,7 +941,7 @@ fn parse_chunk(
             state.top_items.truncate(MAX_TOP_ITEMS);
         }
 
-        // FTS 消息（内容截断，避免历史库过度膨胀）
+        // FTS 消息（正文按可配置上限截断：普通消息默认 2000 字符、tool 默认 800；原始 trajectory 只读不动）
         let fts_content = if text.trim().is_empty() {
             if names.is_empty() {
                 String::new()
@@ -924,9 +949,10 @@ fn parse_chunk(
                 format!("[tool_calls] {}", names.join(" "))
             }
         } else {
-            truncate_chars(&text, MAX_FTS_CONTENT)
+            truncate_chars(&text, fts_limits.cap_for(&role))
         };
         if !fts_content.is_empty() || !names.is_empty() {
+            let msg_ts = if backfill { mtime } else { now };
             new_messages.push(FtsMessage {
                 session_id: session_id.to_string(),
                 agent_id: agent_id.to_string(),
@@ -934,6 +960,7 @@ fn parse_chunk(
                 role,
                 tools: names.join(","),
                 content: fts_content,
+                ts: msg_ts,
             });
         }
     }
@@ -969,11 +996,11 @@ mod tests {
     use super::*;
     use std::fs;
 
-    fn tmp_dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("dounai_sess_test_{}_{}", tag, std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
+    fn tmp_dir(tag: &str) -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix(&format!("dounai_sess_test_{tag}_"))
+            .tempdir()
+            .unwrap()
     }
 
     fn write_traj(root: &Path, sid: &str, aid: &str, lines: &[Value]) -> PathBuf {
@@ -999,7 +1026,7 @@ mod tests {
         let sid = "s1";
         let aid = "main";
         let traj = write_traj(
-            &root,
+            root.path(),
             sid,
             aid,
             &[
@@ -1009,14 +1036,14 @@ mod tests {
             ],
         );
         // 额外系统文件 & 大文件
-        let sys = root.join(sid).join("agents").join(aid).join("system");
+        let sys = root.path().join(sid).join("agents").join(aid).join("system");
         fs::write(sys.join("assignment.md"), "# 检查标定逻辑\n更多说明").unwrap();
         fs::create_dir_all(sys.join("tool-results")).unwrap();
         fs::write(sys.join("tool-results").join("diff_041.txt"), "x".repeat(4000)).unwrap();
-        fs::create_dir_all(root.join(sid).join("memory")).unwrap();
-        fs::write(root.join(sid).join("memory").join("MEMORY.md"), "记忆文件内容").unwrap();
+        fs::create_dir_all(root.path().join(sid).join("memory")).unwrap();
+        fs::write(root.path().join(sid).join("memory").join("MEMORY.md"), "记忆文件内容").unwrap();
 
-        let s1 = scan_agent(&root, sid, aid, 300000, None, 1000.0, Some("DeepSeek V4.1 Flash")).unwrap();
+        let s1 = scan_agent(root.path(), sid, aid, 300000, None, 1000.0, Some("DeepSeek V4.1 Flash")).unwrap();
         assert_eq!(s1.info.assistant_turns, 1);
         assert_eq!(s1.info.user_messages, 1);
         assert_eq!(s1.info.tool_result_messages, 1);
@@ -1049,7 +1076,7 @@ mod tests {
                 serde_json::json!({"role":"user","content":"继续"}),
             ],
         );
-        let s2 = scan_agent(&root, sid, aid, 300000, Some(&s1.state), 2000.0, Some("DeepSeek V4.1 Flash")).unwrap();
+        let s2 = scan_agent(root.path(), sid, aid, 300000, Some(&s1.state), 2000.0, Some("DeepSeek V4.1 Flash")).unwrap();
         assert_eq!(s2.new_turns.len(), 1);
         assert_eq!(s2.new_turns[0].seq, 2);
         assert_eq!(s2.new_turns[0].in_tok, s1.state.cum);
@@ -1057,37 +1084,35 @@ mod tests {
         assert_eq!(s2.info.user_messages, 2);
         assert!(!s2.rewritten);
         // 无变化时：不产生新轮次/新消息
-        let s3 = scan_agent(&root, sid, aid, 300000, Some(&s2.state), 3000.0, Some("DeepSeek V4.1 Flash")).unwrap();
+        let s3 = scan_agent(root.path(), sid, aid, 300000, Some(&s2.state), 3000.0, Some("DeepSeek V4.1 Flash")).unwrap();
         assert!(s3.new_turns.is_empty());
         assert!(s3.new_messages.is_empty());
         assert!(!s3.state_changed);
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn classifies_live_user_intents_only() {
         let root = tmp_dir("intent");
         let (sid, aid) = ("s-intent", "main");
-        let traj = write_traj(&root, sid, aid, &[serde_json::json!({"role":"user","content":"谢谢你，你好厉害"})]);
+        let traj = write_traj(root.path(), sid, aid, &[serde_json::json!({"role":"user","content":"谢谢你，你好厉害"})]);
         // 首次扫描是历史回填：不产生意图事件，避免启动时乱演
-        let s1 = scan_agent(&root, sid, aid, 300000, None, 1000.0, None).unwrap();
+        let s1 = scan_agent(root.path(), sid, aid, 300000, None, 1000.0, None).unwrap();
         assert!(s1.intents.is_empty());
 
         append_lines(&traj, &[serde_json::json!({"role":"user","content":"谢谢你"})]);
-        let s2 = scan_agent(&root, sid, aid, 300000, Some(&s1.state), 2000.0, None).unwrap();
+        let s2 = scan_agent(root.path(), sid, aid, 300000, Some(&s1.state), 2000.0, None).unwrap();
         assert_eq!(s2.intents.len(), 1);
         assert_eq!(s2.intents[0].kind, "thanks");
         assert_eq!(s2.intents[0].ts, 2000.0);
 
         append_lines(&traj, &[serde_json::json!({"role":"user","content":"你真笨"})]);
-        let s3 = scan_agent(&root, sid, aid, 300000, Some(&s2.state), 3000.0, None).unwrap();
+        let s3 = scan_agent(root.path(), sid, aid, 300000, Some(&s2.state), 3000.0, None).unwrap();
         assert_eq!(s3.intents.len(), 1);
         assert_eq!(s3.intents[0].kind, "scold");
 
         append_lines(&traj, &[serde_json::json!({"role":"user","content":"这个接口又报错了"})]);
-        let s4 = scan_agent(&root, sid, aid, 300000, Some(&s3.state), 4000.0, None).unwrap();
+        let s4 = scan_agent(root.path(), sid, aid, 300000, Some(&s3.state), 4000.0, None).unwrap();
         assert!(s4.intents.is_empty(), "工作吐槽不应触发桌宠意图");
-        let _ = fs::remove_dir_all(&root);
     }
 
 #[test]
@@ -1097,7 +1122,7 @@ mod tests {
         let aid = "a1";
         let call = serde_json::json!({"role":"assistant","content":"","tool_calls":[{"id":"x","type":"function","function":{"name":"run_terminal","arguments":{"cmd":"pytest"}}}]});
         let traj = write_traj(
-            &root,
+            root.path(),
             sid,
             aid,
             &[
@@ -1108,7 +1133,7 @@ mod tests {
                 serde_json::json!({"role":"assistant","content":""}),
             ],
         );
-        let s1 = scan_agent(&root, sid, aid, 100000, None, 100.0, None).unwrap();
+        let s1 = scan_agent(root.path(), sid, aid, 100000, None, 100.0, None).unwrap();
         assert_eq!(s1.info.assistant_turns, 4);
         let kinds: Vec<&str> = s1.anomalies.iter().map(|a| a.kind.as_str()).collect();
         assert!(kinds.contains(&"tool_error"), "kinds={:?}", kinds);
@@ -1130,7 +1155,7 @@ mod tests {
         ];
         let body: Vec<String> = short.iter().map(|v| v.to_string()).collect();
         fs::write(&traj, body.join("\n") + "\n").unwrap();
-        let s2 = scan_agent(&root, sid, aid, 100000, Some(&s1.state), 200.0, None).unwrap();
+        let s2 = scan_agent(root.path(), sid, aid, 100000, Some(&s1.state), 200.0, None).unwrap();
         assert!(s2.rewritten);
         assert!(s2.cleared_turns);
         let ev = s2.compact.expect("compact event");
@@ -1142,7 +1167,6 @@ mod tests {
         assert_eq!(diff.after_turns, s2.state.assistant_turns);
         assert!(!diff.note.is_empty());
         assert!(s2.anomalies.iter().any(|a| a.kind == "compact_drop"));
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1150,8 +1174,8 @@ mod tests {
         let root = tmp_dir("loop-once");
         let (sid, aid) = ("s-loop", "main");
         let call = serde_json::json!({"role":"assistant","content":"","tool_calls":[{"id":"x","type":"function","function":{"name":"read_file","arguments":{"path":"a.cpp"}}}]});
-        let traj = write_traj(&root, sid, aid, &[call.clone(), call.clone(), call.clone(), call.clone(), call.clone()]);
-        let s1 = scan_agent(&root, sid, aid, 100000, None, 100.0, None).unwrap();
+        let _traj = write_traj(root.path(), sid, aid, &[call.clone(), call.clone(), call.clone(), call.clone(), call.clone()]);
+        let s1 = scan_agent(root.path(), sid, aid, 100000, None, 100.0, None).unwrap();
         let loops = s1.anomalies.iter().filter(|a| a.kind == "loop_suspect").count();
         assert_eq!(loops, 1, "连续重复的同一 streak 只记一条死循环嫌疑");
         let flagged: Vec<i64> = s1
@@ -1161,7 +1185,6 @@ mod tests {
             .map(|t| t.seq)
             .collect();
         assert_eq!(flagged, vec![3], "只有第 3 轮（连续重复首次成立）带 loop 标记");
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1219,5 +1242,38 @@ mod tests {
         assert!(is_skill_related("Read", r#"{"file_path":"c:\\x\\skills\\foo\\skill.md"}"#));
         assert!(is_skill_related("Skill", r#"{"name":"foo"}"#));
         assert!(!is_skill_related("Edit", r#"{"file_path":"e:\\proj\\src\\main.ts"}"#));
+    }
+
+    #[test]
+    fn fts_content_limits_are_configurable_and_tool_shorter() {
+        let root = tmp_dir("fts_limits");
+        let (sid, aid) = ("s-limits", "main");
+        let long_user = "用户消息".repeat(300); // 1200 字符
+        let long_tool = "工具输出".repeat(400); // 1600 字符
+        write_traj(
+            root.path(),
+            sid,
+            aid,
+            &[
+                serde_json::json!({"role":"user","content": long_user}),
+                serde_json::json!({"role":"assistant","content":"调用工具","tool_calls":[{"id":"t1","type":"function","function":{"name":"read_file","arguments":{}}}]}),
+                serde_json::json!({"role":"tool","tool_call_id":"t1","content": long_tool}),
+            ],
+        );
+        let limits = FtsLimits { msg_chars: 300, tool_chars: 100 };
+        let s = scan_agent_with_limits(root.path(), sid, aid, 300000, None, 1000.0, None, limits).unwrap();
+        assert_eq!(s.new_messages.len(), 3);
+        let user_msg = s.new_messages.iter().find(|m| m.role == "user").unwrap();
+        assert_eq!(user_msg.content.chars().count(), 300);
+        assert!(user_msg.ts > 0.0, "首次回填消息应带 mtime 时间戳");
+        let tool_msg = s.new_messages.iter().find(|m| m.role == "tool").unwrap();
+        assert_eq!(tool_msg.content.chars().count(), 100);
+        // 默认上限：消息 2000 / tool 800
+        let d = FtsLimits::default();
+        assert_eq!(d.msg_chars, 2000);
+        assert_eq!(d.tool_chars, 800);
+        let from = FtsLimits::from_chars(99999, 1);
+        assert_eq!(from.msg_chars, 8000);
+        assert_eq!(from.tool_chars, 100);
     }
 }

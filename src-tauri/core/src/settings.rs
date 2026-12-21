@@ -18,7 +18,7 @@ pub fn save_settings(path: &Path, s: &UserSettings) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let raw = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
-    std::fs::write(path, raw).map_err(|e| e.to_string())
+    crate::util::atomic_write_str(path, &raw).map_err(|e| e.to_string())
 }
 
 pub fn sanitize(mut s: UserSettings) -> UserSettings {
@@ -36,6 +36,9 @@ pub fn sanitize(mut s: UserSettings) -> UserSettings {
     }
     if !matches!(s.dock_edge.as_str(), "left" | "right") {
         s.dock_edge = "right".into();
+    }
+    if !matches!(s.pet_window_mode.as_str(), "stage" | "corner") {
+        s.pet_window_mode = "stage".into();
     }
     if !matches!(s.pet_stage_mode.as_str(), "free" | "perch" | "quiet") {
         s.pet_stage_mode = "free".into();
@@ -73,6 +76,10 @@ pub fn sanitize(mut s: UserSettings) -> UserSettings {
     if s.hotkey_pet_click_through.trim().is_empty() {
         s.hotkey_pet_click_through = "Alt+Shift+W".into();
     }
+    s.history_retention_days = s.history_retention_days.clamp(0, 3650);
+    s.sample_interval_secs = s.sample_interval_secs.clamp(15, 3600);
+    s.fts_content_chars = s.fts_content_chars.clamp(200, 8000);
+    s.fts_tool_content_chars = s.fts_tool_content_chars.clamp(100, 8000);
     s
 }
 
@@ -122,6 +129,14 @@ pub fn apply_patch(s: &mut UserSettings, patch: &Value) -> Result<Vec<String>, S
                 if let Some(x) = v.as_str() {
                     if matches!(x, "left" | "right") {
                         s.dock_edge = x.into();
+                        applied.push(k.clone());
+                    }
+                }
+            }
+            "pet_window_mode" => {
+                if let Some(x) = v.as_str() {
+                    if matches!(x, "stage" | "corner") {
+                        s.pet_window_mode = x.into();
                         applied.push(k.clone());
                     }
                 }
@@ -184,6 +199,38 @@ pub fn apply_patch(s: &mut UserSettings, patch: &Value) -> Result<Vec<String>, S
                 if let Some(x) = f64_of(v) {
                     if x >= 1000.0 {
                         s.context_limit = x as i64;
+                        applied.push(k.clone());
+                    }
+                }
+            }
+            "history_retention_days" => {
+                if let Some(x) = f64_of(v) {
+                    if x.is_finite() && x >= 0.0 && x <= 3650.0 {
+                        s.history_retention_days = x.round() as i64;
+                        applied.push(k.clone());
+                    }
+                }
+            }
+            "sample_interval_secs" => {
+                if let Some(x) = f64_of(v) {
+                    if x.is_finite() && (15.0..=3600.0).contains(&x) {
+                        s.sample_interval_secs = x.round() as i64;
+                        applied.push(k.clone());
+                    }
+                }
+            }
+            "fts_content_chars" => {
+                if let Some(x) = f64_of(v) {
+                    if x.is_finite() && (200.0..=8000.0).contains(&x) {
+                        s.fts_content_chars = x.round() as i64;
+                        applied.push(k.clone());
+                    }
+                }
+            }
+            "fts_tool_content_chars" => {
+                if let Some(x) = f64_of(v) {
+                    if x.is_finite() && (100.0..=8000.0).contains(&x) {
+                        s.fts_tool_content_chars = x.round() as i64;
                         applied.push(k.clone());
                     }
                 }
@@ -308,22 +355,63 @@ mod tests {
         legacy.as_object_mut().unwrap().remove("follow_doubao_exit");
         let parsed: UserSettings = serde_json::from_value(legacy).unwrap();
         assert!(!parsed.follow_doubao_start && !parsed.follow_doubao_exit);
+        // 桌宠窗口形态：默认全屏舞台；非法值忽略；旧 JSON 缺字段回退默认
+        assert_eq!(s3.pet_window_mode, "stage");
+        let applied = apply_patch(&mut s, &json!({"pet_window_mode": "corner"})).unwrap();
+        assert!(applied.contains(&"pet_window_mode".to_string()));
+        assert_eq!(s.pet_window_mode, "corner");
+        apply_patch(&mut s, &json!({"pet_window_mode": "floating"})).unwrap();
+        assert_eq!(s.pet_window_mode, "corner");
+        let mut legacy_win: serde_json::Value = serde_json::to_value(UserSettings::default()).unwrap();
+        legacy_win.as_object_mut().unwrap().remove("pet_window_mode");
+        let parsed_win: UserSettings = serde_json::from_value(legacy_win).unwrap();
+        assert_eq!(parsed_win.pet_window_mode, "stage");
     }
 
     #[test]
     fn load_save_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("dounai_settings_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.json");
+        let dir = tempfile::Builder::new().prefix("dounai_settings_test_").tempdir().unwrap();
+        let path = dir.path().join("settings.json");
         let mut s = load_settings(&path);
         assert_eq!(s.theme, "warm");
+        assert_eq!(s.history_retention_days, 90);
+        assert_eq!(s.sample_interval_secs, 45);
+        assert_eq!(s.fts_content_chars, 2000);
+        assert_eq!(s.fts_tool_content_chars, 800);
         s.theme = "porcelain".into();
         s.daily_budget = 30.0;
         save_settings(&path, &s).unwrap();
         let s2 = load_settings(&path);
         assert_eq!(s2.theme, "porcelain");
         assert_eq!(s2.daily_budget, 30.0);
-        let _ = std::fs::remove_dir_all(&dir);
+        // 新配置项持久化
+        let mut s3 = s2.clone();
+        let applied = apply_patch(
+            &mut s3,
+            &json!({"history_retention_days": 30, "sample_interval_secs": 60, "fts_content_chars": 3000, "fts_tool_content_chars": 600}),
+        )
+        .unwrap();
+        assert_eq!(applied.len(), 4);
+        save_settings(&path, &s3).unwrap();
+        let s4 = load_settings(&path);
+        assert_eq!(s4.history_retention_days, 30);
+        assert_eq!(s4.sample_interval_secs, 60);
+        assert_eq!(s4.fts_content_chars, 3000);
+        assert_eq!(s4.fts_tool_content_chars, 600);
+        // 非法值被忽略 / clamp
+        let mut s5 = UserSettings::default();
+        let applied = apply_patch(&mut s5, &json!({"sample_interval_secs": 5, "fts_content_chars": 50, "history_retention_days": -1})).unwrap();
+        assert!(applied.is_empty());
+        assert_eq!(s5.sample_interval_secs, 45);
+        // 旧版 JSON 缺少新字段时按默认值反序列化
+        let mut legacy = serde_json::to_value(UserSettings::default()).unwrap();
+        for k in ["history_retention_days", "sample_interval_secs", "fts_content_chars", "fts_tool_content_chars"] {
+            legacy.as_object_mut().unwrap().remove(k);
+        }
+        let parsed: UserSettings = serde_json::from_value(legacy).unwrap();
+        assert_eq!(parsed.history_retention_days, 90);
+        assert_eq!(parsed.sample_interval_secs, 45);
+        assert_eq!(parsed.fts_content_chars, 2000);
+        assert_eq!(parsed.fts_tool_content_chars, 800);
     }
 }

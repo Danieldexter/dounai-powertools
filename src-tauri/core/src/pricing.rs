@@ -33,7 +33,7 @@ pub fn save_pricing(path: &Path, p: &PricingConfig) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let raw = serde_json::to_string_pretty(p).map_err(|e| e.to_string())?;
-    std::fs::write(path, raw).map_err(|e| e.to_string())
+    crate::util::atomic_write_str(path, &raw).map_err(|e| e.to_string())
 }
 
 fn normalize(p: &mut PricingConfig) {
@@ -77,10 +77,8 @@ mod tests {
 
     #[test]
     fn load_or_create_default_pricing() {
-        let dir = std::env::temp_dir().join(format!("dounai_pricing_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("pricing.json");
+        let dir = tempfile::Builder::new().prefix("dounai_pricing_test_").tempdir().unwrap();
+        let path = dir.path().join("pricing.json");
         let p = load_pricing(&path);
         assert_eq!(p.currency, "CNY");
         assert!(p.models.contains_key("DeepSeek V4.1 Flash"));
@@ -98,6 +96,5 @@ mod tests {
         assert!(ph.estimated_base);
         assert_eq!(ph.input, 1.0);
         assert_eq!(ph.peak_multiplier, 2.0);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

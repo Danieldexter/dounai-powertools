@@ -2,6 +2,9 @@
 
 use chrono::{Datelike, Local, TimeZone, Timelike};
 use regex::Regex;
+use std::io::Write;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 fn cjk_re() -> &'static Regex {
@@ -132,5 +135,81 @@ pub fn fmt_num(v: f64, digits: usize) -> String {
         s.trim_end_matches('0').trim_end_matches('.').to_string()
     } else {
         s
+    }
+}
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 原子写文件：同目录写唯一临时文件 → flush/sync → rename 覆盖目标。
+/// 失败时清理临时文件，目标文件保持旧内容；适合设置 / 缓存 / 窗口几何等小 JSON。
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    std::fs::create_dir_all(parent)?;
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("data");
+    let mut last_err: Option<std::io::Error> = None;
+    for _ in 0..8 {
+        let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{}.tmp-{}-{}", file_name, std::process::id(), seq));
+        let res = (|| -> std::io::Result<()> {
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+            f.write_all(bytes)?;
+            f.sync_all()?;
+            drop(f);
+            std::fs::rename(&tmp, path)?;
+            Ok(())
+        })();
+        match res {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    last_err = Some(e);
+                    continue;
+                }
+                return Err(e);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("atomic_write: 无法创建临时文件")))
+}
+
+pub fn atomic_write_str(path: &Path, text: &str) -> std::io::Result<()> {
+    atomic_write(path, text.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_write_replaces_existing_without_tmp_leftovers() {
+        let dir = tempfile::Builder::new().prefix("dounai_util_test_").tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        atomic_write_str(&path, "{\"v\":1}").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"v\":1}");
+        atomic_write_str(&path, "{\"v\":2,\"中文\":\"值\"}").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"v\":2,\"中文\":\"值\"}");
+        let leftovers: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "unexpected tmp files: {leftovers:?}");
+    }
+
+    #[test]
+    fn tempdir_is_auto_removed_on_drop() {
+        let path = {
+            let dir = tempfile::Builder::new().prefix("dounai_raii_test_").tempdir().unwrap();
+            let p = dir.path().to_path_buf();
+            std::fs::write(p.join("a.txt"), "x").unwrap();
+            assert!(p.exists());
+            p
+        };
+        assert!(!path.exists(), "TempDir should remove directory on drop");
     }
 }

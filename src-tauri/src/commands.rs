@@ -4,6 +4,7 @@
 use crate::desktop::windows;
 use crate::AppState;
 use dounai_core::engine::RefreshOpts;
+use dounai_core::storage::history::{MaintenanceReport, PruneStats};
 use dounai_core::types::*;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -238,6 +239,12 @@ pub async fn save_settings(
         let _ = windows::set_floats_always_on_top(&app, settings.always_on_top);
     }
 
+    // 5.5) 桌宠窗口形态：保存后立即切换全屏舞台 / 角落小窗（与托盘、命令面板共用持久化状态）
+    if patch.get("pet_window_mode").is_some() {
+        let mode = if settings.pet_window_mode == "corner" { "pet_corner" } else { "pet" };
+        windows::set_mode(&app, mode).map_err(|e| format!("切换桌宠窗口失败：{e}"))?;
+    }
+
     // 6) 向所有窗口广播新快照（主题 / 静音 / 漫步 / 跟随窗口等立即跨窗同步）
     let _ = app.emit("dounai://snapshot", &snap);
 
@@ -278,7 +285,10 @@ pub async fn save_pricing(
 
 #[tauri::command]
 pub async fn set_window_mode(app: AppHandle, mode: String) -> Result<(), String> {
-    windows::set_mode(&app, &mode)
+    match mode.as_str() {
+        "pet" | "pet_corner" => crate::desktop::set_pet_window_mode(&app, &mode),
+        other => windows::set_mode(&app, other),
+    }
 }
 
 #[tauri::command]
@@ -377,4 +387,41 @@ fn save_battle_card_sync(png: Vec<u8>, filename: String, exports_dir: Option<std
     let path = dir.join(&name);
     std::fs::write(&path, &png).map_err(|e| format!("写入战报图失败：{e}"))?;
     Ok(path.to_string_lossy().to_string())
+}
+// ---------------------------------------------------------------------------
+// 历史保留策略 / 按需维护（耗时操作放到 blocking 线程池，不阻塞 UI / 异步运行时）
+// ---------------------------------------------------------------------------
+
+/// 显式清理 N 天前的历史数据（messages/FTS、turns_v2、anomaly_events、compact_events）。
+/// 按 1000 行/批小事务删除；`days` 必须大于 0（0 表示不自动清理策略，不接受显式清理）。
+#[tauri::command]
+pub async fn prune_history(state: State<'_, AppState>, days: i64) -> Result<PruneStats, String> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut eng = lock_err(engine.lock())?;
+        let now = dounai_core::util::now_ts();
+        eng.prune_history_before(days, now)
+    })
+    .await
+    .map_err(|e| format!("清理历史任务失败: {e}"))?
+}
+
+/// 按需维护：VACUUM / PRAGMA optimize / FTS optimize（不会在启动时自动 VACUUM）。
+#[tauri::command]
+pub async fn run_history_maintenance(
+    state: State<'_, AppState>,
+    vacuum: Option<bool>,
+    optimize: Option<bool>,
+    fts_optimize: Option<bool>,
+) -> Result<MaintenanceReport, String> {
+    let vacuum = vacuum.unwrap_or(false);
+    let optimize = optimize.unwrap_or(true);
+    let fts_optimize = fts_optimize.unwrap_or(false);
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut eng = lock_err(engine.lock())?;
+        eng.maintenance(vacuum, optimize, fts_optimize)
+    })
+    .await
+    .map_err(|e| format!("维护任务失败: {e}"))?
 }

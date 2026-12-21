@@ -47,9 +47,9 @@ pub fn load(runtime_dir: &Path) -> Geom {
 }
 
 fn write_now(runtime_dir: &Path, g: &Geom) {
-    let _ = std::fs::create_dir_all(runtime_dir);
     if let Ok(s) = serde_json::to_string(g) {
-        let _ = std::fs::write(geom_path(runtime_dir), s);
+        // 同目录 .tmp → fsync → rename 覆盖，避免半截 JSON 破坏窗口几何
+        let _ = dounai_core::util::atomic_write_str(&geom_path(runtime_dir), &s);
     }
 }
 
@@ -322,5 +322,33 @@ pub fn on_moved(window: &WebviewWindow) {
         g.dashboard_pos = Some((nx, ny));
         g.dashboard_maximized = false;
         save_throttled(&dir, &g);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_now_is_atomic_and_roundtrips() {
+        let dir = tempfile::Builder::new().prefix("dounai_geometry_test_").tempdir().unwrap();
+        let mut g = Geom::default();
+        g.panel = Some(Size2 { w: 480.0, h: 740.0 });
+        g.dashboard_pos = Some((12.0, 34.0));
+        write_now(dir.path(), &g);
+        let loaded = load(dir.path());
+        assert_eq!(loaded.panel.unwrap().w, 480.0);
+        assert_eq!(loaded.dashboard_pos, Some((12.0, 34.0)));
+        // 覆盖写后内容完整，且不残留临时文件
+        g.panel = Some(Size2 { w: 560.0, h: 820.0 });
+        write_now(dir.path(), &g);
+        assert_eq!(load(dir.path()).panel.unwrap().h, 820.0);
+        let leftovers: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "unexpected tmp files: {leftovers:?}");
     }
 }

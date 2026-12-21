@@ -186,6 +186,7 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
 
   const sections: SectionDef[] = useMemo(() => {
     const s = settings;
+    const petWindowMode = s.pet_window_mode === 'corner' ? 'corner' : 'stage';
     const planPreset = [0, 9000, 24000, 60000].includes(s.plan_quota_points) ? String(s.plan_quota_points) : 'custom';
     return [
       {
@@ -417,37 +418,58 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
             ctrl: <Switch on={!!s.follow_doubao} onChange={(v) => update({ follow_doubao: v })} label="跟随豆包工作窗口" />,
           },
           {
-            key: 'pet_stage_mode',
-            label: '桌宠模式',
-            hint: '自由漫步：全屏随意走动；停靠顶栏：在豆包工作窗口顶边活动；安静陪伴：原地坐卧打盹（走动/安静只由这里决定）',
-            kws: '桌宠 pet 模式 mode 漫步 自由 停靠 顶栏 perch quiet 安静 陪伴 豆包 自动 走动 roam',
+            key: 'pet_window_mode',
+            label: '桌宠窗口',
+            hint: '全屏舞台：桌宠铺满整个桌面；角落小窗：只在屏幕右下角显示 150×200 小窗（此处与托盘、命令面板共用同一设置）',
+            kws: '桌宠 窗口 形态 全屏 舞台 角落 小窗 corner stage pet 模式 托盘 切换',
             ctrl: (
               <div className="seg">
-                <button type="button" data-active={(s.pet_stage_mode || 'free') === 'free'} onClick={() => update({ pet_stage_mode: 'free' })}>
-                  自由漫步
+                <button type="button" data-active={petWindowMode === 'stage'} onClick={() => update({ pet_window_mode: 'stage' })}>
+                  全屏舞台
                 </button>
-                <button type="button" data-active={s.pet_stage_mode === 'perch'} onClick={() => update({ pet_stage_mode: 'perch' })}>
-                  停靠顶栏
-                </button>
-                <button type="button" data-active={s.pet_stage_mode === 'quiet'} onClick={() => update({ pet_stage_mode: 'quiet' })}>
-                  安静陪伴
+                <button type="button" data-active={petWindowMode === 'corner'} onClick={() => update({ pet_window_mode: 'corner' })}>
+                  角落小窗
                 </button>
               </div>
             ),
           },
+          ...(petWindowMode === 'stage'
+            ? [
+                {
+                  key: 'pet_stage_mode',
+                  label: '全屏舞台模式',
+                  hint: '仅「全屏舞台」生效：自由漫步全屏走动；停靠顶栏在豆包工作窗口顶边活动；安静陪伴原地坐卧打盹',
+                  kws: '桌宠 全屏 舞台 模式 mode 漫步 自由 停靠 顶栏 perch quiet 安静 陪伴 走动',
+                  ctrl: (
+                    <div className="seg">
+                      <button type="button" data-active={(s.pet_stage_mode || 'free') === 'free'} onClick={() => update({ pet_stage_mode: 'free' })}>
+                        自由漫步
+                      </button>
+                      <button type="button" data-active={s.pet_stage_mode === 'perch'} onClick={() => update({ pet_stage_mode: 'perch' })}>
+                        停靠顶栏
+                      </button>
+                      <button type="button" data-active={s.pet_stage_mode === 'quiet'} onClick={() => update({ pet_stage_mode: 'quiet' })}>
+                        安静陪伴
+                      </button>
+                    </div>
+                  ),
+                },
+              ]
+            : [
+                {
+                  key: 'pet_roam',
+                  label: '角落小窗自动漫步',
+                  hint: '仅「角落小窗」生效：在屏幕右下安全区缓慢走动，拖拽 / 悬停 / 告警时暂停',
+                  kws: '角落 小窗 桌宠 pet 漫步 roam 走动 自动 安全区',
+                  ctrl: <Switch on={!!s.pet_roam} onChange={(v) => update({ pet_roam: v })} label="角落小窗自动漫步" />,
+                },
+              ]),
           {
             key: 'pet_click_through',
             label: '桌宠点击穿透',
             hint: '穿透后鼠标可点到后方窗口，用热键唤回',
             kws: '桌宠 pet 穿透 click through 鼠标 点击',
             ctrl: <Switch on={!!s.pet_click_through} onChange={(v) => update({ pet_click_through: v })} label="桌宠点击穿透" />,
-          },
-          {
-            key: 'pet_roam',
-            label: '角落桌宠自动漫步',
-            hint: '仅「桌宠 · 角落小窗」（托盘切换）生效；全屏舞台是否走动由上方「桌宠模式」决定',
-            kws: '角落 小窗 桌宠 pet 漫步 roam 走动 自动 corner',
-            ctrl: <Switch on={!!s.pet_roam} onChange={(v) => update({ pet_roam: v })} label="角落桌宠自动漫步" />,
           },
           {
             key: 'pet_muted',
@@ -522,7 +544,7 @@ export function SettingsSearch({ snapshot, wide = false }: { snapshot: SnapshotP
           {
             key: 'follow_doubao_start',
             label: '随豆包工作启动',
-            hint: '检测到豆包工作运行时自动唤出面板；豆包工作最小化时悬浮窗一并收起至托盘，恢复窗口时重新显示（开启时同步打开开机自启）',
+            hint: '检测到豆包工作运行时自动唤出面板；最小化时悬浮窗收起至托盘，恢复时重新显示（静默处理，不弹系统通知；开启时同步打开开机自启）',
             kws: '随豆包 启动 跟随 自动 拉起 托盘 守护 doubaowork follow start 开机 自动启动 联动 一键 最小化 收起 隐藏 恢复',
             ctrl: (
               <Switch

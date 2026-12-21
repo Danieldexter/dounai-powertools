@@ -820,7 +820,7 @@ dependencies = [
 
 [[package]]
 name = "dounai-core"
-version = "2.2.2"
+version = "2.3.0"
 dependencies = [
  "chrono",
  "regex",
@@ -828,11 +828,12 @@ dependencies = [
  "serde",
  "serde_json",
  "snap",
+ "tempfile",
 ]
 
 [[package]]
 name = "dounai-powertools"
-version = "2.2.2"
+version = "2.3.0"
 dependencies = [
  "dounai-core",
  "notify",
@@ -844,6 +845,7 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-notification",
  "tauri-plugin-single-instance",
+ "tempfile",
  "window-vibrancy 0.6.0",
  "windows 0.58.0",
 ]

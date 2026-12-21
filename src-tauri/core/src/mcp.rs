@@ -476,7 +476,7 @@ mod tests {
 
     #[test]
     fn mcp_handshake_and_tools() {
-        let (paths, root) = make_fixture("mcp");
+        let (paths, _root) = make_fixture("mcp");
         let mut eng = CoreEngine::open(paths.clone()).unwrap();
         let mut srv = McpServer { engine: &mut eng, auto_launch: false };
         let init = srv.handle_message(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}})).unwrap();
@@ -525,6 +525,5 @@ mod tests {
         // parse error
         let pe = srv.handle_line("not json").unwrap();
         assert!(pe.contains("-32700"));
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -79,6 +79,8 @@ export interface UserSettings {
   pet_muted?: boolean;
   /** 桌宠本地意图互动开关（默认开启） */
   pet_intent_enabled?: boolean;
+  /** 桌宠窗口形态：stage 全屏舞台 / corner 角落小窗 */
+  pet_window_mode?: 'stage' | 'corner' | string;
   /** 桌宠舞台模式：free 自由漫步 / perch 停靠豆包顶栏 / quiet 安静陪伴 */
   pet_stage_mode?: 'free' | 'perch' | 'quiet' | string;
   /** 桌宠缩放 ≥ 0.4（默认 1.0，放大不设上限） */

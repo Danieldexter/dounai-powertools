@@ -189,13 +189,12 @@ mod tests {
 
     #[test]
     fn config_bundle_roundtrip_and_validation() {
-        let dir = std::env::temp_dir().join(format!("dounai_bundle_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = tempfile::Builder::new().prefix("dounai_bundle_test_").tempdir().unwrap();
         let mut s = UserSettings::default();
         s.theme = "obsidian".into();
         s.daily_budget = 66.0;
         let p = test_pricing();
-        let res = export_config_bundle(&s, &p, &dir);
+        let res = export_config_bundle(&s, &p, dir.path());
         assert!(res.ok, "{}", res.summary);
         let raw = res.content.unwrap();
         let (s2, p2, _) = parse_config_bundle(&raw).unwrap();
@@ -204,13 +203,11 @@ mod tests {
         assert!(p2.models.contains_key("DeepSeek V4.1 Flash"));
         assert!(parse_config_bundle("{}").is_err());
         assert!(parse_config_bundle("not json").is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn csv_export_has_bom_and_rows() {
-        let dir = std::env::temp_dir().join(format!("dounai_csv_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = tempfile::Builder::new().prefix("dounai_csv_test_").tempdir().unwrap();
         let store = HistoryStore::open_in_memory().unwrap();
         // 直接写入 turns_v2
         store
@@ -225,13 +222,12 @@ mod tests {
         let s = UserSettings::default();
         let catalog = test_catalog();
         let ctx = BillingCtx { pricing: &pricing, settings: &s, catalog: &catalog, model: Some("DeepSeek V4.1 Flash") };
-        let res = export_turns_csv(&store, 0.0, "today", &ctx, &dir, now_ts());
+        let res = export_turns_csv(&store, 0.0, "today", &ctx, dir.path(), now_ts());
         assert!(res.ok, "{}", res.summary);
         let bytes = std::fs::read(&res.path).unwrap();
         assert_eq!(&bytes[..3], &[0xEF, 0xBB, 0xBF]);
         let text = String::from_utf8_lossy(&bytes[3..]).to_string();
         assert!(text.contains("\"摘要, 带逗号\""));
         assert!(text.contains("read_file×1"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

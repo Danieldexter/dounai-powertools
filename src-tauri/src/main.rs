@@ -17,6 +17,12 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("report") {
         std::process::exit(run_report(&args[2..]));
     }
+    if args.get(1).map(String::as_str) == Some("prune-history") {
+        std::process::exit(run_prune_history(&args[2..]));
+    }
+    if args.get(1).map(String::as_str) == Some("maintenance") {
+        std::process::exit(run_maintenance(&args[2..]));
+    }
     if let Err(e) = dounai_powertools_lib::run() {
         eprintln!("dounai-powertools 启动失败: {e}");
         std::process::exit(1);
@@ -44,13 +50,95 @@ fn run_mcp() -> i32 {
         force: true,
         ..Default::default()
     });
-    match dounai_core::mcp::serve_stdio(&mut engine, true) {
+    let code = match dounai_core::mcp::serve_stdio(&mut engine, true) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("[mcp] stdio 错误: {e}");
             1
         }
+    };
+    engine.shutdown();
+    code
+}
+
+/// `prune-history --days N`：显式清理 N 天前的历史数据（N 必须 > 0）
+fn run_prune_history(args: &[String]) -> i32 {
+    let mut days: i64 = 30;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--days" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<i64>().ok()) {
+                    days = v;
+                }
+            }
+            other => {
+                if let Some(v) = other.strip_prefix("--days=").and_then(|s| s.parse::<i64>().ok()) {
+                    days = v;
+                }
+            }
+        }
+        i += 1;
     }
+    let mut engine = match open_engine() {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("[prune-history] 初始化失败: {e}");
+            return 1;
+        }
+    };
+    let res = engine.prune_history_before(days, dounai_core::util::now_ts());
+    let code = match res {
+        Ok(stats) => {
+            println!("{}", serde_json::to_string_pretty(&stats).unwrap_or_default());
+            0
+        }
+        Err(e) => {
+            eprintln!("[prune-history] 失败: {e}");
+            1
+        }
+    };
+    engine.shutdown();
+    code
+}
+
+/// `maintenance [--vacuum] [--optimize] [--fts-optimize]`：按需维护（默认 --optimize）
+fn run_maintenance(args: &[String]) -> i32 {
+    let mut vacuum = false;
+    let mut optimize = false;
+    let mut fts_optimize = false;
+    for a in args {
+        match a.as_str() {
+            "--vacuum" => vacuum = true,
+            "--optimize" => optimize = true,
+            "--fts-optimize" => fts_optimize = true,
+            _ => {}
+        }
+    }
+    if !vacuum && !optimize && !fts_optimize {
+        optimize = true;
+    }
+    let mut engine = match open_engine() {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("[maintenance] 初始化失败: {e}");
+            return 1;
+        }
+    };
+    let res = engine.maintenance(vacuum, optimize, fts_optimize);
+    let code = match res {
+        Ok(rep) => {
+            println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+            0
+        }
+        Err(e) => {
+            eprintln!("[maintenance] 失败: {e}");
+            1
+        }
+    };
+    engine.shutdown();
+    code
 }
 
 fn run_report(args: &[String]) -> i32 {
@@ -84,13 +172,16 @@ fn run_report(args: &[String]) -> i32 {
     };
     let value = engine.report_json(context_limit);
     if as_json {
-        match serde_json::to_string_pretty(&value) {
-            Ok(s) => println!("{s}"),
+        let out = match serde_json::to_string_pretty(&value) {
+            Ok(s) => s,
             Err(e) => {
                 eprintln!("[report] 序列化失败: {e}");
+                engine.shutdown();
                 return 1;
             }
-        }
+        };
+        println!("{out}");
+        engine.shutdown();
         return 0;
     }
 
@@ -137,5 +228,6 @@ fn run_report(args: &[String]) -> i32 {
     } else {
         println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
     }
+    engine.shutdown();
     0
 }

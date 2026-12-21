@@ -1198,9 +1198,8 @@ mod tests {
 
     #[test]
     fn idb_scan_finds_latest_context_window_and_models() {
-        let dir = std::env::temp_dir().join(format!("dounai_idb_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::Builder::new().prefix("dounai_idb_test_").tempdir().unwrap();
+        let dir = dir.path();
         let ldb = make_ldb(&[(
             3,
             b"key1",
@@ -1235,9 +1234,8 @@ mod tests {
         assert_eq!(res.models[0].name, "Doubao 2.1Pro");
         assert_eq!(res.models[0].last_seq, 100);
         // 第二次扫描应命中缓存
-        let res2 = sc.scan(&dir);
+        let res2 = sc.scan(dir);
         assert_eq!(res2.context_window.unwrap().used, 3700);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
