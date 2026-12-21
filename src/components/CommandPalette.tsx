@@ -196,8 +196,8 @@ export function CommandPalette({
     push({
       id: 'set-pet-roam',
       group: '设置快捷',
-      label: `桌宠自动漫步：${set.pet_roam ? '关闭' : '开启'}`,
-      sub: `当前${set.pet_roam ? '已开启' : '已关闭'}`,
+      label: `角落桌宠自动漫步：${set.pet_roam ? '关闭' : '开启'}`,
+      sub: `当前${set.pet_roam ? '已开启' : '已关闭'} · 仅角落小窗生效`,
       icon: Bot,
       run: () => void store.getState().updateSettings({ pet_roam: !set.pet_roam }),
     });

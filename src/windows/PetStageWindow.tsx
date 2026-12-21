@@ -295,8 +295,9 @@ const CloneActor = memo(function CloneActor({
 export function PetStageWindow() {
   const snapshot = usePowertoolsStore((s) => s.snapshot);
   const pet = derivePetState(snapshot);
-  const petRoam = snapshot?.settings.pet_roam !== false;
   const clickThrough = snapshot?.settings.pet_click_through === true;
+  // 舞台的走动/安静完全由「桌宠模式」决定（自由漫步、停靠顶栏会走动；安静陪伴只坐卧打盹），
+  // 不再叠加「角落桌宠自动漫步」(pet_roam)——那个开关只作用于角落小窗
   const stageMode = stageModeOf(snapshot?.settings.pet_stage_mode);
 
   const [petScale, setPetScale] = useState<number>(loadPetScale);
@@ -324,7 +325,6 @@ export function PetStageWindow() {
 
   const moodRef = useRef<PetMood>(pet.mood);
   const shakeRef = useRef(pet.shaking);
-  const roamRef = useRef(petRoam);
   const modeRef = useRef<StageMode>(stageMode);
   const clickThroughRef = useRef(clickThrough);
   const stageEvRef = useRef<StageEventPayload | null>(null);
@@ -558,7 +558,6 @@ export function PetStageWindow() {
 
   moodRef.current = pet.mood;
   shakeRef.current = pet.shaking;
-  roamRef.current = petRoam;
   modeRef.current = stageMode;
   clickThroughRef.current = clickThrough;
   if (audioRef.current) audioRef.current.muted = muted;
@@ -779,7 +778,7 @@ export function PetStageWindow() {
         cursorY,
         mood: moodRef.current,
         shaking: shakeRef.current,
-        roam: roamRef.current,
+        roam: true,
         mode: modeRef.current,
         perch,
       };
@@ -889,7 +888,7 @@ export function PetStageWindow() {
   // 舞台重新可见时立刻起步，避免切回来第一眼停在原地
   useEffect(() => {
     const onVis = () => {
-      if (!document.hidden && modeRef.current === 'free' && roamRef.current) engRef.current?.kickRoam();
+      if (!document.hidden && modeRef.current === 'free') engRef.current?.kickRoam();
     };
     document.addEventListener('visibilitychange', onVis);
     return () => document.removeEventListener('visibilitychange', onVis);

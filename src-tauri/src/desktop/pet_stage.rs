@@ -8,6 +8,7 @@
 //! - 读取豆包窗口矩形作为「停靠豆包顶栏」的栖息边缘，并向前端广播 `dounai://pet-stage`。
 
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -31,6 +32,10 @@ impl Default for HitState {
 }
 
 static HIT: OnceLock<Mutex<HitState>> = OnceLock::new();
+
+/// 因为前台全屏应用 / 截图工具而把舞台真正隐藏（SW_HIDE）时为 true。
+/// 监控线程在「退让中」仍保持轮询，离开全屏后据此恢复显示；`present()` / `hide()` 会清掉该标记。
+static YIELD_HIDDEN: AtomicBool = AtomicBool::new(false);
 
 fn hit() -> &'static Mutex<HitState> {
     HIT.get_or_init(|| Mutex::new(HitState::default()))
@@ -175,30 +180,21 @@ mod win {
         }
     }
 
-    pub fn topmost(hwnd: HWND, on: bool) {
+    /// 立即隐藏舞台（SW_HIDE）。全屏应用 / 截图工具在前台时退让用：
+    /// 只取消置顶（HWND_NOTOPMOST）仍排在所有非置顶窗口之上，盖不住浏览器 F11 这类本身不置顶的全屏窗口，
+    /// 必须真正藏起来；离开全屏后再由 `reveal` 重建置顶与显示。
+    pub fn hide_now(hwnd: HWND) {
         unsafe {
-            if on {
-                let _ = SetWindowPos(
-                    hwnd,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
-            } else {
-                let _ = SetWindowPos(
-                    hwnd,
-                    HWND_NOTOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
-            }
+            let _ = ShowWindow(hwnd, SW_HIDE);
         }
+    }
+
+    /// 全屏 / 截图结束后的恢复显示：重写无焦点 / 穿透 / 置顶扩展样式并铺满工作区（SWP_SHOWWINDOW 不激活）。
+    pub fn reveal(hwnd: HWND, wa: RECT, topmost: bool) {
+        let mut ex = ex_style(hwnd) | EX_LAYERED | EX_TRANSPARENT | EX_NOACTIVATE | EX_TOOLWINDOW;
+        ex = if topmost { ex | EX_TOPMOST } else { ex & !EX_TOPMOST };
+        set_ex_style(hwnd, ex);
+        place_and_show(hwnd, wa, topmost);
     }
 
     /// 一步到位：设置位置/尺寸铺满工作区并显示（SWP_SHOWWINDOW），全程不激活、不抢焦点。
@@ -416,6 +412,7 @@ pub fn present(app: &AppHandle) -> Result<(), String> {
         win::style_window(hwnd, ex);
         win::enable_hit_test(hwnd);
         win::place_and_show(hwnd, wa_r, topmost);
+        YIELD_HIDDEN.store(false, Ordering::SeqCst);
         Ok(())
     }
     #[cfg(not(target_os = "windows"))]
@@ -430,6 +427,8 @@ pub fn present(app: &AppHandle) -> Result<(), String> {
 /// VISIBLE 标志仍是 false，`w.hide()` 会因“标志没变化”被 tao 直接跳过（无操作），导致全屏置顶的
 /// 舞台在被切走/右击回面板后永远残留可见。所以这里额外直接 ShowWindow(SW_HIDE)。
 pub fn hide(app: &AppHandle) {
+    // 主动隐藏（切走形态 / 收起至托盘）时取消「全屏退让」标记，避免监控线程之后误把舞台重新显示出来
+    YIELD_HIDDEN.store(false, Ordering::SeqCst);
     if let Some(w) = app.get_webview_window("pet_stage") {
         #[cfg(target_os = "windows")]
         if let Ok(h) = w.hwnd() {
@@ -457,7 +456,6 @@ pub fn spawn_monitor(app: AppHandle) {
     #[cfg(target_os = "windows")]
     std::thread::spawn(move || {
         use windows::Win32::Foundation::{HWND, RECT};
-        let mut yielded_prev = false;
         let mut granted_prev = false;
         let mut manual_prev = false;
         let mut last_cursor = (i32::MIN, i32::MIN);
@@ -475,9 +473,9 @@ pub fn spawn_monitor(app: AppHandle) {
             let Some(w) = app.get_webview_window("pet_stage") else { continue };
             let Ok(h) = w.hwnd() else { continue };
             let hwnd = HWND(h.0);
+            let hidden_by_yield = YIELD_HIDDEN.load(Ordering::SeqCst);
             let visible = unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool() };
-            if !visible {
-                yielded_prev = false;
+            if !visible && !hidden_by_yield {
                 granted_prev = false;
                 manual_prev = false;
                 continue;
@@ -492,16 +490,59 @@ pub fn spawn_monitor(app: AppHandle) {
                     .and_then(|s| s.engine.lock().ok().map(|e| e.settings.always_on_top))
                     .unwrap_or(topmost_cfg);
             }
+            // 全屏退让中（舞台被 SW_HIDE 真隐藏）：前台仍是全屏 / 截图工具就继续藏着；
+            // 离开全屏后重建扩展样式与置顶并重新铺满工作区（不激活、不抢焦点）。
+            let mut restored = false;
+            if hidden_by_yield {
+                if win::foreground_yields(hwnd) {
+                    continue;
+                }
+                YIELD_HIDDEN.store(false, Ordering::SeqCst);
+                win::reveal(hwnd, wa, topmost_cfg);
+                granted_prev = false;
+                manual_prev = false;
+                restored = true;
+            }
             let st = hit().lock().map(|g| *g).unwrap_or_default();
             let yielded = win::foreground_yields(hwnd);
+            if yielded {
+                // 前台是真正盖满整屏的全屏应用 / 截图工具：真正隐藏舞台（SW_HIDE）。
+                // 旧做法只 SetWindowPos(HWND_NOTOPMOST) 取消置顶——按 Win32 语义仍排在所有非置顶窗口之上，
+                // 浏览器 F11 这类本身不置顶的全屏窗口仍会被桌宠盖住；这里改为彻底藏起来，离开全屏再恢复。
+                if let Ok(mut s) = hit().lock() {
+                    s.dragging = false;
+                    s.lease_started = None;
+                }
+                YIELD_HIDDEN.store(true, Ordering::SeqCst);
+                win::hide_now(hwnd);
+                granted_prev = false;
+                manual_prev = st.manual_through;
+                last_cursor = (cur.x, cur.y);
+                last_emit = now;
+                last_wa = wa;
+                let ev = StageEvent {
+                    cursor_x: cur.x,
+                    cursor_y: cur.y,
+                    work_x: wa.left,
+                    work_y: wa.top,
+                    work_w: wa.right - wa.left,
+                    work_h: wa.bottom - wa.top,
+                    doubao: last_doubao,
+                    yielded: true,
+                    manual_through: st.manual_through,
+                    granted: false,
+                };
+                let _ = app.emit_to("pet_stage", "dounai://pet-stage", ev);
+                continue;
+            }
             let manual = st.manual_through;
-            let inside = !manual && !yielded && cursor_in_hit(&st, cur.x, cur.y);
+            let inside = !manual && cursor_in_hit(&st, cur.x, cur.y);
             // 拖拽租约带心跳（前端主循环 ≤300ms 刷新一次），并同时要求：
             // 1) 心跳够新（900ms 内），防 IPC 丢失 / 窗口卡死；
             // 2) 鼠标主键物理上仍按着，防 pointerup 漏事件后前端心跳无限续约；
             // 3) 单次按下最长 30s，兜底防极端情况。
             let dragging = lease_active(&st, now, win::primary_button_down());
-            let want = !manual && !yielded && (inside || dragging);
+            let want = !manual && (inside || dragging);
             let ex = win::ex_style(hwnd);
             let top_bit = if topmost_cfg { ex & win::EX_TOPMOST } else { 0 };
             let base = (ex | win::EX_LAYERED | win::EX_NOACTIVATE | win::EX_TOOLWINDOW) & !win::EX_TOPMOST;
@@ -527,25 +568,12 @@ pub fn spawn_monitor(app: AppHandle) {
             if wa_changed {
                 win::resize_to_work_area(hwnd, wa);
             }
-            let mut yield_flipped = false;
-            if yielded != yielded_prev {
-                yielded_prev = yielded;
-                yield_flipped = true;
-                if yielded {
-                    win::topmost(hwnd, false);
-                    win::set_ex_style(hwnd, (win::ex_style(hwnd) | win::EX_TRANSPARENT) & !win::EX_TOPMOST);
-                } else if topmost_cfg {
-                    // 恢复时尊重 settings.always_on_top：关闭置顶时不强行写回 EX_TOPMOST
-                    win::topmost(hwnd, true);
-                    win::set_ex_style(hwnd, win::ex_style(hwnd) | win::EX_TOPMOST);
-                }
-            }
             let moved = last_cursor != (cur.x, cur.y);
             let state_changed = want != granted_prev || manual != manual_prev;
             let periodic = now.saturating_duration_since(last_emit) > Duration::from_millis(200);
-            // 纯光标移动限 30Hz；状态切换（granted / yielded / manual / 工作区变化）即时投递
+            // 纯光标移动限 30Hz；状态切换（granted / yielded / manual / 工作区变化 / 全屏恢复）即时投递
             let cursor_due = moved && now.saturating_duration_since(last_emit) >= Duration::from_millis(33);
-            if state_changed || yield_flipped || wa_changed || periodic || cursor_due {
+            if state_changed || restored || wa_changed || periodic || cursor_due {
                 // 豆包窗口矩形 400ms 独立节流：远离豆包窗口时不空转 EnumWindows
                 let doubao = if last_doubao_at
                     .map(|t| now.saturating_duration_since(t) >= Duration::from_millis(400))

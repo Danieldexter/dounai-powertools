@@ -2,7 +2,7 @@
 // 自主漫游（walk/run/skid/jump/sit/sleep/wake/think/work）、拖拽抛掷抛物线撞墙回弹、重摔晕眩、
 // 摸头累计位移害羞、连戳 4 次肚皮气鼓鼓、捧腹大笑、分身术、唱跳篮球、豆包工作状态联动（failed alert -> panic）、挤压弹簧与粒子。
 import type { PetMood } from '../lib/pet';
-import { PET_HALF_W, PET_HIT_OFFSET_Y, type PetAction } from './assets';
+import { PET_BOX_H, PET_HALF_W, PET_HIT_OFFSET_Y, type PetAction } from './assets';
 import type { PetSound } from './audio';
 
 export type StageMode = 'free' | 'quiet' | 'perch';
@@ -703,8 +703,11 @@ export class PetEngine {
     const baseGround = this.h - 6;
     if (input.mode === 'perch' && input.perch) {
       const p = input.perch;
-      const gy = clamp(p.groundY, 90 * k, this.h - 6);
-      this.groundY = gy;
+      // 停靠点 = 豆包窗口顶边；但整只豆奶高 PET_BOX_H*k，豆包窗口顶边贴近屏幕上沿时（最大化 y≈0）
+      // 脚底直接落在顶边会把头和上半身裁到屏幕外。脚底下限取「整只高度 + 4px」，保证整只可见；
+      // 窗口悬空在屏幕中部时仍按真实顶边站立。
+      const minFeetY = Math.min(PET_BOX_H * k + 4, this.h - 6);
+      this.groundY = clamp(p.groundY, minFeetY, this.h - 6);
       this.xMin = clamp(p.x0 - PET_HALF_W * 0.55 * k, 12, this.w - 12);
       this.xMax = clamp(p.x1 + PET_HALF_W * 0.55 * k, this.xMin + 24, this.w - 12);
     } else {

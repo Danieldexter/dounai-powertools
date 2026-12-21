@@ -13,7 +13,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let pet = MenuItem::with_id(app, "mode_pet", "桌宠 · 全屏舞台", true, None::<&str>)?;
     let pet_corner = MenuItem::with_id(app, "mode_pet_corner", "桌宠 · 角落小窗", true, None::<&str>)?;
     let pet_through = MenuItem::with_id(app, "toggle_pet_through", "切换桌宠穿透（Alt+Shift+W）", true, None::<&str>)?;
-    let pet_roam = MenuItem::with_id(app, "toggle_pet_roam", "切换桌宠自动漫步", true, None::<&str>)?;
+    let pet_roam = MenuItem::with_id(app, "toggle_pet_roam", "切换角落桌宠自动漫步", true, None::<&str>)?;
     let pet_mute = MenuItem::with_id(app, "toggle_pet_mute", "切换桌宠静音", true, None::<&str>)?;
     // 桌宠舞台模式三选一（写入 settings.pet_stage_mode，与设置页「桌宠模式」同步）
     let pet_mode_free = MenuItem::with_id(app, "pet_stage_free", "桌宠模式：自由漫步", true, None::<&str>)?;

@@ -65,7 +65,7 @@ pub fn toggle_pet_click_through(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// 托盘快捷：切换桌宠自动漫步，并立即刷新快照推送给所有窗口。
+/// 托盘快捷：切换角落桌宠自动漫步（仅角落小窗生效；全屏舞台由桌宠模式决定），并立即刷新快照推送给所有窗口。
 pub fn toggle_pet_roam(app: &AppHandle) -> Result<(), String> {
     let (snap, next) = {
         let st = app.state::<AppState>();
@@ -81,7 +81,7 @@ pub fn toggle_pet_roam(app: &AppHandle) -> Result<(), String> {
         (snap, next)
     };
     let _ = app.emit("dounai://snapshot", &snap);
-    let tip = format!("dounai · 桌宠自动漫步{}", if next { "已开启" } else { "已关闭" });
+    let tip = format!("dounai · 角落桌宠自动漫步{}", if next { "已开启" } else { "已关闭" });
     tray::set_tooltip(app, &tip);
     let _ = app.emit("dounai://toast", tip);
     Ok(())
@@ -151,6 +151,9 @@ pub fn spawn_background(app: AppHandle) {
         let mut last_budget_day = String::new();
         let mut last_loop_key = String::new();
         let mut last_doubao_running: Option<bool> = None;
+        // 豆包工作主窗是否处于最小化/收起（None = 还没观察过）；min_hidden_float 记录因最小化被收起前可见的悬浮窗形态
+        let mut last_doubao_min: Option<bool> = None;
+        let mut min_hidden_float: Option<&'static str> = None;
         loop {
             std::thread::sleep(Duration::from_millis(400));
             tick += 1;
@@ -187,8 +190,10 @@ pub fn spawn_background(app: AppHandle) {
                     None => (false, false),
                 };
                 if follow_start {
+                    let mut just_started = false;
                     if let Some(prev) = prev {
                         if running && !prev {
+                            just_started = true;
                             let _ = windows::set_mode(&app, "panel");
                             tray::notify(&app, "dounai · 随豆包工作启动", "检测到豆包工作已启动 · 已自动唤出面板");
                         } else if !running && prev {
@@ -200,6 +205,45 @@ pub fn spawn_background(app: AppHandle) {
                             tray::notify(&app, "dounai · 随豆包工作启动", "豆包工作已退出 · 悬浮窗已隐藏，托盘中待命");
                         }
                     }
+                    // 2.5.1) 豆包工作主窗最小化 / 收起到托盘 → 悬浮窗一并收起至托盘；恢复窗口 → 重新显示（不抢焦点）
+                    if running && !just_started {
+                        let minimized = windows::doubao_work_minimized();
+                        match last_doubao_min {
+                            None => {
+                                // 首次观察（含应用刚启动时豆包工作已经最小化）：已在最小化状态则收起当前可见的悬浮窗
+                                if minimized {
+                                    if let Some(label) = windows::visible_float(&app) {
+                                        min_hidden_float = Some(label);
+                                        windows::hide_floats(&app);
+                                        tray::notify(&app, "dounai · 随豆包工作启动", "豆包工作已最小化 · 悬浮窗已收起至托盘");
+                                    }
+                                }
+                            }
+                            Some(prev_min) if prev_min != minimized => {
+                                if minimized {
+                                    if let Some(label) = windows::visible_float(&app) {
+                                        min_hidden_float = Some(label);
+                                        windows::hide_floats(&app);
+                                        tray::notify(&app, "dounai · 随豆包工作启动", "豆包工作已最小化 · 悬浮窗已收起至托盘");
+                                    }
+                                } else if let Some(label) = min_hidden_float.take() {
+                                    // 最小化期间用户已手动打开别的悬浮窗时不再抢回
+                                    if windows::visible_float(&app).is_none() {
+                                        windows::restore_float(&app, label);
+                                        tray::notify(&app, "dounai · 随豆包工作启动", "豆包工作已恢复 · 悬浮窗已重新显示");
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                        last_doubao_min = Some(minimized);
+                    } else if !running {
+                        last_doubao_min = None;
+                        min_hidden_float = None;
+                    }
+                } else {
+                    last_doubao_min = None;
+                    min_hidden_float = None;
                 }
             }
 

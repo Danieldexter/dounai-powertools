@@ -820,7 +820,7 @@ dependencies = [
 
 [[package]]
 name = "dounai-core"
-version = "2.2.1"
+version = "2.2.2"
 dependencies = [
  "chrono",
  "regex",
@@ -832,7 +832,7 @@ dependencies = [
 
 [[package]]
 name = "dounai-powertools"
-version = "2.2.1"
+version = "2.2.2"
 dependencies = [
  "dounai-core",
  "notify",
